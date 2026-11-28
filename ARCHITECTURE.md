@@ -1,7 +1,7 @@
-# StreetView Studio v2.1.0 — Current System Architecture
+# StreetView Studio v3.0.0 — Current System Architecture
 **Author / Creator:** Md Sayeem Sheikh  
 **AI Co-Architect:** Google Gemini  
-**Current Version:** `v2.1.0` (Stable Release)
+**Current Version:** `v3.0.0` (Stable Release)
 
 ---
 
@@ -11,7 +11,8 @@
 ## 2. Directory Structure & File Responsibilities
 ```text
 StreetView_Studio_v2/               # Portable root folder (safe to rename/move anywhere)
-├── Launch_Studio.bat               # Windows 1-click launcher (waits 2s, opens browser, runs server.py)
+├── Launch_Studio.bat               # Windows 1-click launcher (requests browser launch, runs server.py)
+├── build_exe.bat                   # Builds a one-file Windows executable with PyInstaller
 ├── server.py                       # Local HTTP server, REST API & background panorama scraper
 ├── ARCHITECTURE.md                 # Current implemented system blueprint (this file)
 ├── ROADMAP.md                      # Future feature backlog & task checklist for Builder AI
@@ -38,12 +39,12 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 ## 3. Golden Rules (Backward Compatibility & Portability)
 1. **`tour_data.json` Schema Lock:** Never break compatibility with existing `tour_data.json` files (`id`, `file`, `lat`, `lon`, `heading`, `links`). Any folder inside `tours/` from `v1.0` or `v2.0` must work seamlessly in future versions.
 2. **Sequence by Array Order:** The viewer determines panorama playback order strictly by the array index in `tour_data.json`, NOT by filename (`pano_001.jpg`).
-3. **Zero Hardcoded Paths:** All backend paths resolve relative to `os.path.abspath(__file__)` and relative HTTP routes (`/tours/...`, `/backgrounds/...`).
+3. **Zero Hardcoded Paths:** In source mode, backend paths resolve relative to `os.path.abspath(__file__)`; in a PyInstaller build, bundled frontend assets resolve from `sys._MEIPASS/studio` while persistent `config.json` and the default `tours/` directory resolve beside the executable.
 
 ## 4. Environment & Critical Fixes (DO NOT REGRESS)
 1. **Windows `streetlevel` Installation:** Standard `pip install streetlevel` fails on Windows due to C++ compiler requirements for `pyfrpc`. Always document/use:
    `$env:PYFRPC_NOEXT="1"; pip install streetlevel`
-2. **Batch Startup Timing:** `Launch_Studio.bat` delays browser launch by 2 seconds (`timeout /t 2 /nobreak >nul`) so Python binds `127.0.0.1:8080` before the browser requests it.
+2. **Smart Local Port Selection:** The server tries `127.0.0.1:8080` first and only advances to the next port when the address is already in use. `Launch_Studio.bat` asks the server to open the browser after binding, so it uses the selected port rather than assuming 8080.
 3. **Suppressed Pannellum Loading Box:** `.pnlm-load-box { display: none !important; }` in `viewer.css` prevents black loading box flashes during transitions.
 4. **Validated Background Slideshow:** `studio.js` encodes image URLs (`encodeURI`) and validates each image via `Image.onload` before adding to the rotation to prevent black screen frames on corrupt/unsupported formats.
 
@@ -77,3 +78,10 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 - **Smooth Keyboard Camera Rotation:** Shares the unified camera loop and uses `easeOutCubic` velocity ramps over 320ms; key holds sustain continuous yaw/pitch motion, and key release or window blur eases the camera to a stop.
 - **5-Second Zen Mode:** Adds `.zen-mode` after 5000ms of user inactivity to hide all HUD overlays and cursor.
 - **Dashboard Status Logging:** `StudioHandler.log_message()` suppresses HTTP request logs, including periodic `/api/status` polling.
+
+## 7. Standalone Windows Packaging
+- Run `build_exe.bat` from the project root on a Windows machine with Python; it installs PyInstaller for that interpreter if needed and builds `dist/StreetViewStudio.exe` as a one-file executable with the complete `studio/` frontend bundle.
+- Windows users can download `StreetViewStudio.exe` from Releases and run it without installing Python or project libraries.
+- The server starts at port 8080 and scans upward for an available port only when a port is already in use. It reports the selected URL; frozen builds and `Launch_Studio.bat` open that exact URL in a background thread after binding.
+- When frozen, the server serves frontend resources from PyInstaller's `_MEIPASS` extraction directory and stores `config.json` and default `tours/` beside `StreetViewStudio.exe`.
+- Normal `python server.py` execution prints the selected URL without opening a browser.

@@ -1,4 +1,4 @@
-# StreetView Studio v2.1.0
+# StreetView Studio v3.0.0
 
 An offline-first, portable desktop web studio for archiving historical Google Street View 360° equirectangular panoramas along any road path at maximum original resolution (`zoom=5`) and exploring them in a cinematic, browser-based virtual driving viewer.
 
@@ -18,15 +18,16 @@ It turns any road stretch into a permanent, offline virtual road trip—complete
 
 You do **not** need to know programming or Git to use this tool:
 
-1. **Download:** Go to the [**Releases**](../../releases) section on the right side of this page and download **`Source code (zip)`** from the latest release (or click **Code -> Download ZIP** above), then extract it anywhere on your PC.
-2. **Install Python:** Download and install **Python 3.8+** on your computer *(make sure to check **"Add python.exe to PATH"** during installation)*.
-3. **Install Required Library:** Open your terminal / PowerShell and run:
+1. **Windows (no Python or libraries required):** Download **`StreetViewStudio.exe`** from the latest [**Release**](../../releases), then double-click it. The app opens in your browser automatically.
+2. **Run from source:** Download **`Source code (zip)`** from the latest [**Release**](../../releases) (or click **Code -> Download ZIP** above), then extract it anywhere on your PC.
+3. **Install Python:** For source mode, install **Python 3.8+** *(make sure to check **"Add python.exe to PATH"** during installation)*.
+4. **Install Required Library:** Open your terminal / PowerShell and run:
    ```powershell
    $env:PYFRPC_NOEXT="1"; pip install streetlevel
    ```
-4. **Launch the Studio:**
-   - **Windows:** Double-click **`Launch_Studio.bat`**. Your browser will automatically open `http://localhost:8080`.
-   - **Linux / macOS / Android (Termux):** Run `python server.py` in your terminal and open `http://localhost:8080` in your browser.
+5. **Launch the source version:**
+   - **Windows:** Double-click **`Launch_Studio.bat`**. Your browser will open the selected local port.
+   - **Linux / macOS / Android (Termux):** Run `python server.py` in your terminal and open the URL printed in the terminal.
 
 ---
 
@@ -75,7 +76,7 @@ If you are unsure how to set this up on your specific device (Windows, Mac, Linu
 ---
 
 ## Project Architecture & AI Handoff
-For developers or AI assistants looking to extend this project to **v3.0**, please refer to [`ARCHITECTURE.md`](ARCHITECTURE.md) for the complete technical blueprint, REST API specifications, and known platform workarounds.
+For developers or AI assistants looking to extend this project, please refer to [`ARCHITECTURE.md`](ARCHITECTURE.md) for the complete technical blueprint, REST API specifications, and known platform workarounds.
 
 ---
 

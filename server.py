@@ -2,9 +2,12 @@ import os
 import re
 import json
 import math
+import errno
 import shutil
+import sys
 import threading
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog
 from email import policy
 from email.parser import BytesParser
@@ -13,8 +16,12 @@ from urllib.parse import urlparse, parse_qs, quote
 from streetlevel import streetview
 
 PORT = 8080
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-STUDIO_DIR = os.path.join(BASE_DIR, "studio")
+if getattr(sys, "frozen", False):
+    BASE_DIR = os.path.dirname(sys.executable)
+    STUDIO_DIR = os.path.join(getattr(sys, "_MEIPASS"), "studio")
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    STUDIO_DIR = os.path.join(BASE_DIR, "studio")
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
 AUDIO_DIR = os.path.join(STUDIO_DIR, "audio")
 AUDIO_SELECTION_FILE = os.path.join(AUDIO_DIR, ".selected-audio")
@@ -678,10 +685,28 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         self.send_json({"ok": True, "filename": filename, "files": list_audio_files()})
 
+def create_http_server():
+    for port in range(PORT, 65536):
+        try:
+            return HTTPServer(("127.0.0.1", port), StudioHandler)
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE and getattr(error, "winerror", None) not in (10048, 10013):
+                raise
+    raise OSError(f"No available localhost port from {PORT} through 65535.")
+
 if __name__ == "__main__":
-    print(f"StreetView Studio v2.1.0 running at http://localhost:{PORT}")
+    server = create_http_server()
+    port = server.server_address[1]
+    if port != PORT:
+        print(f"Port {PORT} is already in use; using port {port}.")
+    print(f"StreetView Studio v3.0.0 running at http://localhost:{port}")
     print("Keep this window open while using the Studio. Press Ctrl+C to stop.")
-    server = HTTPServer(("127.0.0.1", PORT), StudioHandler)
+    if getattr(sys, "frozen", False) or os.environ.get("STUDIO_OPEN_BROWSER") == "1":
+        threading.Thread(
+            target=webbrowser.open,
+            args=(f"http://localhost:{port}",),
+            daemon=True
+        ).start()
     server.serve_forever()
 
             
