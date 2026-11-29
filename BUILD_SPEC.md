@@ -216,7 +216,7 @@ Do them in this order. Commit after each card.
 - [x] **S6** coordinate and link validation
 - [x] **H1** historical inventory
 - [x] **H2** match captures to the route
-- [ ] **H3** year selection screen
+- [x] **H3** year selection screen
 - [ ] **H4** download selected years
 - [ ] **H5** protect year tours
 - [ ] **H6** show the year in library and viewer
@@ -710,5 +710,5 @@ In-app ZIP anything; cloud upload/sync; accounts; public sharing; country-wide c
 - The owner's PC, GPU, browser, and the Windows `.exe`.
 - One quality-95 sample measured 27,977,819 bytes at 16384×8192; image-size variability and tour-size estimates remain unverified.
 - `tkinter` folder dialog under a threaded server (R1).
-- Cards marked as design only (H3-H6, Q1, R2, R3, C1, and the wiring for R1, V2, V3) have no tested implementation.
+- Cards marked as design only (H4-H6, Q1, R2, R3, C1, and the wiring for R1, V2, V3) have no tested implementation.
 - The cards have not been tried with a weaker AI.

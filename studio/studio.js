@@ -4,6 +4,9 @@ const btnRefresh = document.getElementById('btn-refresh');
 const scanResult = document.getElementById('scan-result');
 const scanSummary = document.getElementById('scan-summary');
 const downloadLimit = document.getElementById('download-limit');
+const yearCards = document.getElementById('year-cards');
+const yearSelectionSummary = document.getElementById('year-selection-summary');
+const btnDownloadYears = document.getElementById('btn-download-years');
 const progressBox = document.getElementById('progress-box');
 const progressText = document.getElementById('progress-text');
 const progressPercent = document.getElementById('progress-percent');
@@ -23,6 +26,9 @@ let bgSlideIntervalMs = 8000;
 let statusPollTimer = null;
 let downloadWasActive = false;
 let activeDefaultZoomLevel = 5;
+let historyScanResult = null;
+let activeJob = false;
+let availableDiskBytes = null;
 
 const zoomQualityNames = {
     3: 'Medium',
@@ -40,39 +46,60 @@ window.addEventListener('DOMContentLoaded', () => {
 btnRefresh.addEventListener('click', loadTours);
 
 btnScan.addEventListener('click', async () => {
+    const name = document.getElementById('tour-name').value.trim();
     const startLink = document.getElementById('start-link').value.trim();
     const endLink = document.getElementById('end-link').value.trim();
 
+    if (!name) {
+        alert("Please enter an archive / place name.");
+        return;
+    }
     if (!startLink || !endLink) {
         alert("Please paste both Start and End Google Maps links.");
         return;
     }
 
     btnScan.disabled = true;
-    btnScan.innerText = "Scanning road path...";
+    document.getElementById('start-link').disabled = true;
+    document.getElementById('end-link').disabled = true;
+    btnScan.innerText = "Scanning historical years...";
+    historyScanResult = null;
+    yearCards.replaceChildren();
+    scanSummary.replaceChildren();
     scanResult.classList.add('hidden');
+    updateYearDownloadControls();
+    progressBox.classList.remove('hidden');
+    progressText.innerText = "Starting historical scan...";
+    progressPercent.innerText = "0%";
+    progressFill.style.width = "0%";
 
     try {
-        const res = await fetch('/api/scan', {
+        const res = await fetch('/api/history/scan', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ start_link: startLink, end_link: endLink })
+            body: JSON.stringify({
+                name,
+                start_link: startLink,
+                end_link: endLink,
+                note: document.getElementById('route-note').value.trim()
+            })
         });
-        const data = await res.json();
+        const data = await readJsonResponse(res);
 
-        if (!data.ok) {
-            alert(data.error || "Scan failed.");
-        } else {
-            scanSummary.innerHTML = `Found <strong>${data.count} panoramas</strong> along this route (Est. Space: <strong>${data.est_mb} MB</strong>)`;
-            updateScanQuality();
-            downloadLimit.value = data.count;
-            scanResult.classList.remove('hidden');
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || `Historical scan request failed (HTTP ${res.status}).`);
         }
+        downloadWasActive = true;
+        btnCancel.disabled = false;
+        await waitForHistoryScan();
     } catch (err) {
-        alert("Connection error with Studio server.");
+        progressText.innerText = `Historical scan failed: ${err.message}`;
+        alert(`Historical scan failed: ${err.message}`);
     } finally {
         btnScan.disabled = false;
-        btnScan.innerText = "1. Scan & Estimate Path";
+        document.getElementById('start-link').disabled = false;
+        document.getElementById('end-link').disabled = false;
+        btnScan.innerText = "1. Scan & Check Historical Years";
     }
 });
 
@@ -90,19 +117,333 @@ btnDownload.addEventListener('click', async () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name, start_link: startLink, end_link: endLink, limit })
         });
-        const data = await res.json();
+        const data = await readJsonResponse(res);
 
-        if (!data.ok) {
-            alert(data.error || "Could not start download.");
-            btnDownload.disabled = false;
-        } else {
-            startProgressPolling();
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || `Could not start current imagery download (HTTP ${res.status}).`);
         }
+        startProgressPolling();
     } catch (err) {
-        alert("Server error.");
-        btnDownload.disabled = false;
+        alert(err.message);
     }
 });
+
+btnDownloadYears.addEventListener('click', async () => {
+    if (!historyScanResult || !historyScanResult.scan_id ||
+        !Array.isArray(historyScanResult.route) || historyScanResult.route.length === 0) {
+        return;
+    }
+    const years = getSelectedYears();
+    if (years.length === 0) return;
+
+    if (historyScanResult.destination_reached !== true &&
+        !confirm("The destination was not reached during this scan. The selected years may cover only part of the route. Download anyway?")) {
+        return;
+    }
+
+    btnDownloadYears.disabled = true;
+    try {
+        const res = await fetch('/api/history/download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                scan_id: historyScanResult.scan_id,
+                years,
+                name: document.getElementById('tour-name').value.trim()
+            })
+        });
+        const data = await readJsonResponse(res);
+
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || `Could not start historical download (HTTP ${res.status}).`);
+        }
+        startProgressPolling();
+    } catch (err) {
+        alert(err.message);
+        updateYearDownloadControls();
+    }
+});
+
+document.getElementById('start-link').addEventListener('input', invalidateHistoryScan);
+document.getElementById('end-link').addEventListener('input', invalidateHistoryScan);
+
+function invalidateHistoryScan() {
+    if (!historyScanResult) return;
+    historyScanResult = null;
+    yearCards.replaceChildren();
+    scanSummary.replaceChildren();
+    scanResult.classList.add('hidden');
+    updateYearDownloadControls();
+}
+
+async function readJsonResponse(response) {
+    const body = await response.text();
+    try {
+        return body ? JSON.parse(body) : {};
+    } catch (error) {
+        throw new Error(`Server returned an invalid response (HTTP ${response.status}).`);
+    }
+}
+
+async function waitForHistoryScan() {
+    let status;
+    do {
+        await new Promise(resolve => setTimeout(resolve, 700));
+        const res = await fetch('/api/status', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`Scan progress request failed (HTTP ${res.status}).`);
+        status = await res.json();
+        if (status.kind !== 'history_scan' && !status.active) {
+            throw new Error(status.error || status.message || "Historical scan stopped before returning a result.");
+        }
+
+        if (status.kind === 'history_scan') {
+            const total = Number(status.total) || 0;
+            const current = Number(status.current) || 0;
+            const percent = total > 0 ? Math.floor(current * 100 / total) : 0;
+            progressText.innerText = status.message || "Scanning historical years...";
+            progressPercent.innerText = `${percent}%`;
+            progressFill.style.width = `${percent}%`;
+            updateProgressCounts(status.counts, total);
+        }
+    } while (status.active);
+
+    if (status.error) throw new Error(status.error);
+    const scanId = status.result && status.result.scan_id;
+    if (!scanId) throw new Error(status.message || "The scan finished without a result ID.");
+
+    const resultResponse = await fetch(`/api/history/result?scan_id=${encodeURIComponent(scanId)}`, {
+        cache: 'no-store'
+    });
+    const result = await readJsonResponse(resultResponse);
+    if (!resultResponse.ok || !result.scan_id) {
+        throw new Error(result.error || `Could not load scan result (HTTP ${resultResponse.status}).`);
+    }
+    renderHistoryScan(result);
+}
+
+function getSelectedYears() {
+    return Array.from(yearCards.querySelectorAll('input.year-select:checked'))
+        .map(input => Number(input.value))
+        .filter(Number.isInteger);
+}
+
+function updateYearDownloadControls() {
+    const selected = getSelectedYears();
+    const hasRoute = Boolean(historyScanResult &&
+        Array.isArray(historyScanResult.route) && historyScanResult.route.length > 0);
+    btnDownloadYears.disabled = activeJob || !hasRoute || selected.length === 0;
+
+    if (selected.length === 0) {
+        yearSelectionSummary.textContent = "Select one or more years to estimate the combined size.";
+        return;
+    }
+    const years = (Array.isArray(historyScanResult.years) ? historyScanResult.years : [])
+        .filter(year => selected.includes(Number(year.year)));
+    const combinedEstimate = years.reduce((sum, year) => {
+        const estimate = Number(year.est_mb);
+        return sum + (Number.isFinite(estimate) ? estimate : 0);
+    }, 0);
+    const freeSpace = Number.isFinite(availableDiskBytes)
+        ? ` Free disk space: ${(availableDiskBytes / 1000000).toFixed(1)} MB.`
+        : "";
+    yearSelectionSummary.textContent =
+        `Combined Est. Size: ${combinedEstimate.toFixed(1)} MB (${selected.length} ${selected.length === 1 ? 'year' : 'years'} selected).${freeSpace}`;
+}
+
+function renderHistoryScan(result) {
+    historyScanResult = result;
+    const hasRoute = Array.isArray(result.route) && result.route.length > 0;
+    const years = Array.isArray(result.years) ? result.years : [];
+    const lookupFailures = Array.isArray(result.lookup_failures) ? result.lookup_failures : [];
+    const undated = Array.isArray(result.undated) ? result.undated : [];
+    updateScanQuality();
+
+    const summaryItems = [
+        ["Destination reached", `${result.destination_reached === true ? "Yes" : "No"} — ${result.stop_reason || "unknown"}`],
+        ["Route positions", formatCount(result.positions_total)],
+        ["Approx. route length", formatDistance(result.route_length_m)],
+        ["Lookup failures", `${lookupFailures.length}${lookupFailures.length ? ` — ${formatLookupFailures(lookupFailures)}` : ""}`],
+        ["Undated captures", `${undated.length}${undated.length ? ` — ${undated.join(", ")}` : ""}`],
+        ["Third-party captures skipped", formatCount(result.third_party_skipped)]
+    ];
+    summaryItems.forEach(([label, value]) => {
+        const item = document.createElement('div');
+        item.className = 'scan-summary-item';
+        const heading = document.createElement('strong');
+        heading.textContent = label;
+        const detail = document.createElement('span');
+        detail.textContent = value;
+        item.append(heading, detail);
+        scanSummary.appendChild(item);
+    });
+
+    yearCards.replaceChildren();
+    if (years.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'muted';
+        empty.textContent = result.message || (undated.length
+            ? "No dated capture years were found."
+            : "No historical capture years were found along this route.");
+        yearCards.appendChild(empty);
+    } else {
+        years.forEach(year => yearCards.appendChild(createYearCard(year, result)));
+    }
+    if (undated.length > 0) {
+        const undatedRow = document.createElement('div');
+        undatedRow.className = 'year-card undated-row';
+        const undatedContent = document.createElement('div');
+        undatedContent.className = 'year-card-content';
+        const undatedHeading = document.createElement('div');
+        undatedHeading.className = 'year-card-heading';
+        const undatedTitle = document.createElement('strong');
+        undatedTitle.textContent = `${undated.length} undated capture${undated.length === 1 ? "" : "s"}`;
+        const undatedBadge = document.createElement('span');
+        undatedBadge.className = 'year-status status-undated';
+        undatedBadge.textContent = "Undated";
+        undatedHeading.append(undatedTitle, undatedBadge);
+        undatedContent.appendChild(undatedHeading);
+        const undatedIds = document.createElement('p');
+        undatedIds.textContent = undated.join(", ");
+        undatedContent.appendChild(undatedIds);
+        undatedRow.appendChild(undatedContent);
+        yearCards.appendChild(undatedRow);
+    }
+
+    if (!hasRoute) {
+        btnDownloadYears.disabled = true;
+        yearSelectionSummary.textContent = "No route was returned by this scan; selected-year download is unavailable.";
+    } else {
+        updateYearDownloadControls();
+    }
+    scanResult.classList.remove('hidden');
+    progressText.innerText = result.message || "Historical scan complete.";
+    progressPercent.innerText = "100%";
+    progressFill.style.width = "100%";
+}
+
+function createYearCard(year, result) {
+    const card = document.createElement('label');
+    card.className = 'year-card';
+    const sequence = Array.isArray(year.sequence) ? year.sequence : [];
+    const missingIndices = Array.isArray(year.missing_route_indices) ? year.missing_route_indices : [];
+    const largeGaps = Array.isArray(year.large_gaps) ? year.large_gaps : [];
+    const alternates = Array.isArray(year.alternates) ? year.alternates : [];
+    const positionsTotal = Number(year.positions_total) || Number(result.positions_total) || 0;
+    const positionsCovered = Number(year.positions_covered) || 0;
+    const percentByCount = positionsTotal > 0
+        ? Math.floor(positionsCovered * 100 / positionsTotal)
+        : 0;
+    const monthNames = Array.isArray(year.months)
+        ? year.months.map(monthName).filter(Boolean)
+        : [];
+    const precision = Array.isArray(year.precision) && year.precision.length
+        ? year.precision.join(", ")
+        : "unknown";
+    const missingPositions = missingIndices.length
+        ? `Missing: ${missingIndices.length} (${formatPositions(missingIndices)})`
+        : "Missing: 0";
+    const gapsDetail = largeGaps.length
+        ? largeGaps.map(gap => {
+            const after = Number(gap.after_route_index);
+            const before = Number(gap.before_route_index);
+            const positions = Number.isFinite(after) && Number.isFinite(before)
+                ? `after position ${after + 1} to ${before + 1}`
+                : "between captures";
+            return `${positions}: ${formatDistance(gap.meters)}`;
+        }).join("; ")
+        : "No large gaps";
+    const status = displayYearStatus(year, result);
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'year-select';
+    checkbox.value = String(year.year);
+    checkbox.disabled = sequence.length === 0;
+    checkbox.setAttribute('aria-label', `Select ${year.year}`);
+    checkbox.addEventListener('change', () => {
+        card.classList.toggle('year-selected', checkbox.checked);
+        updateYearDownloadControls();
+    });
+
+    const content = document.createElement('div');
+    content.className = 'year-card-content';
+    const heading = document.createElement('div');
+    heading.className = 'year-card-heading';
+    const title = document.createElement('strong');
+    title.textContent = `${year.year}${monthNames.length ? ` (${monthNames.join(", ")})` : ""}`;
+    const badge = document.createElement('span');
+    badge.className = `year-status status-${status.toLowerCase().replace(/ /g, '-')}`;
+    badge.textContent = status;
+    heading.append(title, badge);
+    content.appendChild(heading);
+
+    const details = [
+        `Date precision: ${precision}`,
+        `${positionsCovered} of ${positionsTotal} route positions (${percentByCount}%, by count)`,
+        `Distance coverage: ${year.percent_by_distance !== null && Number.isFinite(Number(year.percent_by_distance)) ? `${Math.floor(Number(year.percent_by_distance))}% of route distance` : "not available"}`,
+        missingPositions,
+        `Largest gap: ${formatDistance(year.largest_gap_m)}; ${gapsDetail}`,
+        `Extra captures: ${alternates.length}`,
+        `Estimated size: ${formatSize(year.est_mb)}`
+    ];
+    details.forEach(text => {
+        const detail = document.createElement('p');
+        detail.textContent = text;
+        content.appendChild(detail);
+    });
+    card.append(checkbox, content);
+    return card;
+}
+
+function displayYearStatus(year, result) {
+    if (result.destination_reached !== true || year.status === 'scan_incomplete') {
+        return "Scan incomplete";
+    }
+    if (year.status === 'not_found') return "Not found";
+    const missing = Array.isArray(year.missing_route_indices) ? year.missing_route_indices : [];
+    const gaps = Array.isArray(year.large_gaps) ? year.large_gaps : [];
+    const covered = Number(year.positions_covered) || 0;
+    const total = Number(year.positions_total) || Number(result.positions_total) || 0;
+    if (year.status === 'complete' && total > 0 && missing.length === 0 && gaps.length === 0 && covered === total) {
+        return "Complete";
+    }
+    return "Partial";
+}
+
+function formatLookupFailures(failures) {
+    return failures.map(failure => {
+        const positions = Array.isArray(failure.route_indices)
+            ? formatPositions(failure.route_indices)
+            : "unknown";
+        return `${failure.id || "unknown ID"} at positions ${positions}`;
+    }).join("; ");
+}
+
+function formatPositions(indices) {
+    return indices.map(index => Number.isInteger(Number(index)) ? Number(index) + 1 : index).join(", ");
+}
+
+function formatCount(value) {
+    const count = Number(value);
+    return Number.isFinite(count) ? String(count) : "0";
+}
+
+function formatDistance(value) {
+    const distance = Number(value);
+    if (!Number.isFinite(distance)) return "not available";
+    return distance >= 1000 ? `${(distance / 1000).toFixed(2)} km` : `${distance.toFixed(1)} m`;
+}
+
+function formatSize(value) {
+    const size = Number(value);
+    return Number.isFinite(size) ? `${size.toFixed(1)} MB` : "unknown";
+}
+
+function monthName(month) {
+    const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const number = Number(month);
+    return Number.isInteger(number) && number >= 1 && number <= 12 ? names[number - 1] : "";
+}
 
 function startProgressPolling() {
     progressBox.classList.remove('hidden');
@@ -170,8 +511,13 @@ async function refreshServerStatus() {
         const res = await fetch('/api/status', { cache: 'no-store' });
         if (!res.ok) throw new Error(`Status request failed: ${res.status}`);
         const st = await res.json();
+        activeJob = Boolean(st.active);
+        availableDiskBytes = st.free_bytes !== null && Number.isFinite(Number(st.free_bytes))
+            ? Number(st.free_bytes)
+            : null;
         setEngineStatus(st.active ? 'downloading' : 'ready');
         updateProgressCounts(st.counts, st.total);
+        updateYearDownloadControls();
 
         if (st.active) {
             downloadWasActive = true;
@@ -181,10 +527,12 @@ async function refreshServerStatus() {
             progressPercent.innerText = pct + "%";
             progressFill.style.width = pct + "%";
             btnDownload.disabled = true;
+            btnDownloadYears.disabled = true;
             btnCancel.disabled = Boolean(st.cancel_requested);
         } else {
             btnDownload.disabled = false;
             btnCancel.disabled = true;
+            updateYearDownloadControls();
             if (downloadWasActive) {
                 downloadWasActive = false;
                 progressBox.classList.remove('hidden');

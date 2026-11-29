@@ -31,45 +31,55 @@
             <h2>Create New Road Tour</h2>
             <div class="form-grid">
                 <div class="field">
-                    <label for="tour-name">Tour Name (Folder Name)</label>
+                    <label for="tour-name">Archive / Place Name</label>
                     <input type="text" id="tour-name" placeholder="e.g., School_to_Home">
                 </div>
                 <div class="field">
-                    <label for="start-link">Start Point Link (Google Maps Street View URL)</label>
+                    <label for="start-link">Start Point URL (Google Maps Street View)</label>
                     <input type="text" id="start-link" placeholder="Paste starting Street View URL with @lat,lon...">
                 </div>
                 <div class="field">
-                    <label for="end-link">End Point Link (Google Maps Street View URL)</label>
+                    <label for="end-link">End Point URL (Google Maps Street View)</label>
                     <input type="text" id="end-link" placeholder="Paste destination Street View URL with @lat,lon...">
+                </div>
+                <div class="field">
+                    <label for="route-note">Route Note (Optional)</label>
+                    <input type="text" id="route-note" placeholder="A short descriptive note">
                 </div>
             </div>
 
             <div class="action-row">
-                <button id="btn-scan" class="btn secondary">1. Scan &amp; Estimate Path</button>
+                <button id="btn-scan" class="btn secondary" type="button">1. Scan &amp; Check Historical Years</button>
             </div>
 
-            <!-- স্ক্যান রেজাল্ট ও লিমিট বক্স -->
-            <div id="scan-result" class="scan-box hidden">
-                <div class="scan-result-details">
-                    <div class="scan-info" id="scan-summary"></div>
-                    <div class="scan-quality-info" aria-live="polite">
+            <div class="current-download-row">
+                <label for="download-limit">Current imagery limit:</label>
+                <input type="number" id="download-limit" min="1" max="250" value="50">
+                <button id="btn-download" class="btn secondary small" type="button">Download Current Imagery</button>
+            </div>
+
+            <div id="scan-result" class="year-scan-result hidden" aria-live="polite">
+                <div class="scan-overview">
+                    <h3>Historical Scan Results</h3>
+                    <div id="scan-summary" class="scan-summary-grid"></div>
+                    <div class="scan-quality-info">
                         <span id="scan-quality">Quality: Zoom 5 - Ultra</span>
                         <span id="scan-quality-warning" class="scan-quality-warning hidden" role="note">
                             Zoom 5 is recommended for the highest archive quality.
                         </span>
                     </div>
                 </div>
-                <div class="download-controls">
-                    <label for="download-limit">Images to download:</label>
-                    <input type="number" id="download-limit" min="1" max="500" value="50">
-                    <button id="btn-download" class="btn primary">2. Start Download</button>
+                <div id="year-cards" class="year-cards"></div>
+                <div class="year-selection-footer">
+                    <p id="year-selection-summary" class="muted">Select one or more years to estimate the combined size.</p>
+                    <button id="btn-download-years" class="btn primary" type="button" disabled>Download Selected Years</button>
                 </div>
             </div>
 
             <!-- লাইভ প্রোগ্রেস বার -->
             <div id="progress-box" class="progress-box hidden">
                 <div class="progress-header">
-                    <span id="progress-text">Preparing...</span>
+                    <span id="progress-text" role="status" aria-live="polite">Preparing...</span>
                     <span id="progress-percent">0%</span>
                     <button id="btn-cancel" class="btn danger small" type="button" disabled>Cancel</button>
                 </div>

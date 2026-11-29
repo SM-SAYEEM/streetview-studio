@@ -890,6 +890,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 status = dict(jobs.job_status)
                 status["counts"] = dict(jobs.job_status["counts"])
                 status["finished_tours"] = list(jobs.job_status["finished_tours"])
+                status["free_bytes"] = shutil.disk_usage(TOURS_DIR).free
             self.send_json(status)
         elif parsed.path == "/api/backgrounds":
             bg_dir = os.path.join(STUDIO_DIR, "backgrounds")
