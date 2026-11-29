@@ -202,7 +202,7 @@ Do them in this order. Commit after each card.
 - [x] **S3** never overwrite
 - [x] **S4** unique image file names
 - [ ] **V0** check the owner's PC (no code)
-- [ ] **V1** viewer smoothness fixes
+- [x] **V1** viewer smoothness fixes
 - [ ] **V1.6** horizon check
 - [ ] **P0** live probe of real data (before any history code)
 - [ ] **M1a** zoom default
