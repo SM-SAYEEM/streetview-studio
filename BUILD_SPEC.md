@@ -203,7 +203,7 @@ Do them in this order. Commit after each card.
 - [x] **S4** unique image file names
 - [ ] **V0** check the owner's PC (no code)
 - [x] **V1** viewer smoothness fixes
-- [ ] **V1.6** horizon check
+- [x] **V1.6** horizon check
 - [ ] **P0** live probe of real data (before any history code)
 - [ ] **M1a** zoom default
 - [ ] **R1** job manager, threaded server, cancel
@@ -287,8 +287,9 @@ Do them in this order. Commit after each card.
 **Done when:** no black frame on manual or autopilot steps; holding W never makes counter and picture disagree; a missing image file shows an error and the other points still work; a tour with empty `links` starts facing the next point.
 
 #### V1.6. Horizon sign check
-**Why:** Pannellum applies the XMP pitch and roll automatically. Whether the sign is right for real Street View images has **not** been checked.
+**Why:** Pannellum applies the XMP pitch and roll automatically; compare the corrected and uncorrected views before selecting the default.
 **Do:** in `initViewer`, add to each scene: `ignoreGPanoXMP: new URLSearchParams(location.search).has('noxmp')`. Compare the same tour with and without `&noxmp=1` on a sloping or banked spot.
+**Result:** The owner compared both views and confirmed the default XMP horizon correction is correct. The `noxmp` query parameter remains available for comparison.
 **Done when:** the owner has chosen the version where verticals are upright and the horizon level; that value is the default. Redo this check after V2.
 
 #### V2. Viewing copies (largest expected gain)
@@ -367,6 +368,13 @@ for h in full.historical:
 streetview.download_panorama(full, "probe.jpg", zoom=5, pil_args={"quality": 95})
 import os; print("bytes:", os.path.getsize("probe.jpg"))
 ```
+
+**Probe result (2026-11-29, archived tour start):**
+- Current panorama date: `2022-02`; image sizes: `512×256`, `1024×512`, `2048×1024`, `4096×2048`, `8192×4096`, `16384×8192`.
+- Historical captures returned: none (`full.historical` was empty at this point).
+- Current depth map: `512×256`.
+- Downloaded zoom-5 JPEG: `16384×8192`, `27,977,819` bytes; measured `BYTES_PER_PIXEL = 0.20845099538564682`.
+- The temporary `probe.jpg` was created in a temporary directory and removed after measurement.
 
 Record and act on:
 1. Which years exist, and their image widths.
@@ -691,10 +699,9 @@ In-app ZIP anything; cloud upload/sync; accounts; public sharing; country-wide c
 | **New:** capture-once quality | D2, D3, D4 |
 
 ## 8. Not verified
-- No live Google calls. Real historical data shape, spacing, depth availability, and whether neighbouring positions list the same captures are unknown until P0.
+- A live Google probe at one archived tour start found a `2022-02` panorama but no historical captures. Neighboring-point history overlap and old-capture coordinates, links, and depth availability remain unverified; P0 is still incomplete.
 - The owner's PC, GPU, browser, and the Windows `.exe`.
-- Real image file sizes at quality 95; size estimates use a placeholder until P0.
-- Horizon correction sign on real images (V1.6).
+- One quality-95 sample measured 27,977,819 bytes at 16384×8192; image-size variability and tour-size estimates remain unverified.
 - `tkinter` folder dialog under a threaded server (R1).
 - Cards marked as design only (H3-H6, Q1, R2, R3, C1, and the wiring for R1, V2, V3) have no tested implementation.
 - The cards have not been tried with a weaker AI.

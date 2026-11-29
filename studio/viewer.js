@@ -97,6 +97,7 @@ function initViewer() {
         scenes["scene_" + idx] = {
             type: "equirectangular",
             panorama: `/tours/${encodeURIComponent(tourName)}/${item.file}`,
+            ignoreGPanoXMP: new URLSearchParams(location.search).has('noxmp'),
             autoLoad: true
         };
     });

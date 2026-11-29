@@ -67,6 +67,7 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 
 ## 6. Implemented Viewer Engine (`studio/viewer.js`)
 - **Compass-Locked Camera:** Preserves real-world compass bearing (`worldCompassBearing = (oldHeadingDeg + currentYaw) % 360`) across scene switches.
+- **Horizon Correction:** Pannellum's GPano XMP correction remains enabled by default. `?noxmp=1` disables it for visual comparison; the owner confirmed the corrected default gives the right horizon.
 - **Pre-Jump Zoom Motion:** Narrows `hfov` (`currentHfov - 18` over `220ms`) before `loadScene()` on forward steps.
 - **Scene-Load Guard & Recovery:** Sets `sceneLoading` before initial and subsequent `loadScene()` calls, blocks further step changes during loading, and clears the guard on `load` or `error`. Pannellum's error panel reports missing panorama files, after which navigation can continue.
 - **Snapshot Compatibility:** Converts PNG `toDataURL()` requests to JPEG quality 0.9 only for canvases inside Pannellum's render container, avoiding the slow PNG snapshot path used by scene fades.
