@@ -17,7 +17,14 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 from streetlevel import streetview
 import jobs
 from download_one import download_one
-from helpers import TimeoutSession, pano_record, save_depth, write_json_atomic
+from helpers import (
+    TimeoutSession,
+    extract_coords,
+    pano_record,
+    save_depth,
+    valid_point,
+    write_json_atomic,
+)
 from view_copy import make_view_copy
 
 PORT = 8080
@@ -84,16 +91,6 @@ TOURS_DIR = resolve_tours_directory(CONFIG["tours_directory"])
 
 os.makedirs(STUDIO_DIR, exist_ok=True)
 os.makedirs(TOURS_DIR, exist_ok=True)
-
-def extract_coords(url_or_text):
-    """গুগল ম্যাপস URL বা টেক্সট থেকে @lat,lon বের করা"""
-    match = re.search(r'@(-?\d+\.\d+),(-?\d+\.\d+)', url_or_text)
-    if match:
-        return float(match.group(1)), float(match.group(2))
-    match_plain = re.search(r'(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)', url_or_text)
-    if match_plain:
-        return float(match_plain.group(1)), float(match_plain.group(2))
-    return None, None
 
 def haversine_meters(lat1, lon1, lat2, lon2):
     R = 6371000
@@ -213,76 +210,155 @@ def is_year_tour(tour_info, tour_data):
         for entry in tour_data
     )
 
-def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_bearing=None, max_limit=150, skip_ids=None):
-    with TimeoutSession() as session:
-        return _trace_road_panos(
-            start_lat, start_lon, end_lat, end_lon, initial_bearing,
-            max_limit, skip_ids, session
-        )
+def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_bearing=None,
+                     max_limit=150, skip_ids=None, report=None, session=None, cancel=None):
+    """Trace linked panoramas and optionally report why traversal stopped."""
+    if session is None:
+        with TimeoutSession() as trace_session:
+            return trace_road_panos(
+                start_lat, start_lon, end_lat, end_lon, initial_bearing,
+                max_limit, skip_ids, report, trace_session, cancel
+            )
 
-def _trace_road_panos(start_lat, start_lon, end_lat, end_lon, initial_bearing,
-                      max_limit, skip_ids, session):
-    """রাস্তার গ্রাফ ধরে স্টার্ট থেকে এন্ড পয়েন্ট পর্যন্ত প্যানোরামা লিস্ট তৈরি"""
-    if skip_ids is None:
-        skip_ids = set()
+    visited = set(skip_ids or ())
+    results = []
 
-    current = streetview.find_panorama(start_lat, start_lon, session=session)
-    if not current:
-        return []
+    def finish(stop, error=None):
+        if report is not None:
+            report["stop"] = stop
+            report.setdefault("end_pano_found", False)
+            report["destination_reached"] = stop == "reached"
+            if error:
+                report["lookup_error"] = error
+        return results
+
+    def lookup(call, *args):
+        try:
+            return call(*args, session=session), None
+        except Exception as error:
+            if report is None:
+                raise
+            return None, str(error)
 
     has_end = end_lat is not None and end_lon is not None
-    end_pano = streetview.find_panorama(end_lat, end_lon, session=session) if has_end else None
+    current, error = lookup(streetview.find_panorama, start_lat, start_lon)
+    if error:
+        return finish("lookup_failed", error)
+    if not current:
+        return finish("no_start_pano")
+
+    end_pano = None
+    if has_end:
+        end_pano, error = lookup(streetview.find_panorama, end_lat, end_lon)
+        if error:
+            return finish("lookup_failed", error)
+    if report is not None:
+        report["end_pano_found"] = end_pano is not None
+
     target_bearing = initial_bearing if initial_bearing is not None else (
         get_bearing(start_lat, start_lon, end_lat, end_lon) if has_end else 0
     )
 
-    visited = set(skip_ids)
-    results = []
-
     for _ in range(max_limit):
-        if not current or current.id in visited:
-            break
-
+        if cancel is not None and cancel.is_set():
+            return finish("cancelled")
+        if current.id in visited:
+            return finish("loop")
         visited.add(current.id)
-        detail = streetview.find_panorama_by_id(current.id, session=session)
+        detail, error = lookup(streetview.find_panorama_by_id, current.id)
         if detail is None:
-            break
+            return finish("lookup_failed", error or "panorama not found")
         results.append(detail)
 
-        # শেষ বিন্দুতে পৌঁছে গেলে থামা
         if end_pano and detail.id == end_pano.id:
-            break
+            return finish("reached")
         if has_end and haversine_meters(detail.lat, detail.lon, end_lat, end_lon) < 15:
             if end_pano and end_pano.id not in visited:
                 visited.add(end_pano.id)
-                end_detail = streetview.find_panorama_by_id(end_pano.id, session=session)
+                end_detail, error = lookup(streetview.find_panorama_by_id, end_pano.id)
+                if error:
+                    return finish("lookup_failed", error)
                 if end_detail:
                     results.append(end_detail)
-            break
+            return finish("reached")
 
-        # শেষ বিন্দু দেওয়া থাকলে সেদিকে দিক আপডেট করা, নাহলে রাস্তার স্বাভাবিক বাঁক অনুসরণ করা
-        desired_bearing = get_bearing(detail.lat, detail.lon, end_lat, end_lon) if has_end else target_bearing
-
-        best_link = None
-        best_score = 999
+        desired = get_bearing(detail.lat, detail.lon, end_lat, end_lon) if has_end else target_bearing
+        best_link, best_score = None, 999
         for link in detail.links:
-            if link.pano.id not in visited:
-                link_deg = math.degrees(link.direction) % 360
-                diff_target = angle_diff(desired_bearing, link_deg)
-                diff_momentum = angle_diff(target_bearing, link_deg)
-                # রাস্তার বাঁক ও গন্তব্যের দিকের সমন্বয়
-                score = (diff_target * 0.6) + (diff_momentum * 0.4)
-                if diff_momentum < 95 and score < best_score:
-                    best_score = score
-                    best_link = link
+            if link.pano.id in visited:
+                continue
+            link_deg = math.degrees(link.direction) % 360
+            momentum = angle_diff(target_bearing, link_deg)
+            score = angle_diff(desired, link_deg) * 0.6 + momentum * 0.4
+            if momentum < 95 and score < best_score:
+                best_link, best_score = link, score
 
-        if best_link:
-            target_bearing = math.degrees(best_link.direction) % 360
-            current = best_link.pano
-        else:
-            break
+        if best_link is None:
+            if any(link.pano.id not in visited for link in detail.links):
+                return finish("no_forward_link")
+            older = {pano.id for pano in results[:-3]}
+            return finish("loop" if any(link.pano.id in older for link in detail.links) else "dead_end")
+        target_bearing = math.degrees(best_link.direction) % 360
+        current = best_link.pano
 
-    return results
+    return finish("limit")
+
+
+def parse_point_link(link, label, optional=False):
+    if not isinstance(link, str):
+        link = ""
+    link = link.strip()
+    if optional and not link:
+        return (None, None), None
+    lat, lon = extract_coords(link)
+    if lat is None or lon is None:
+        if "maps.app.goo.gl" in link.lower():
+            return (None, None), (
+                f"{label} uses a short maps.app.goo.gl link. Open it in a browser, "
+                "then copy the full Google Maps URL containing @latitude,longitude."
+            )
+        return (None, None), (
+            f"Could not find coordinates for {label}. Copy a full Google Maps URL "
+            "containing @latitude,longitude."
+        )
+    if not valid_point(lat, lon):
+        return (None, None), f"{label} coordinates are out of range (latitude -90 to 90, longitude -180 to 180)."
+    return (lat, lon), None
+
+
+def valid_tour_point(lat, lon):
+    if isinstance(lat, bool) or isinstance(lon, bool):
+        return False
+    try:
+        return valid_point(lat, lon)
+    except TypeError:
+        return False
+
+
+def trace_failure_message(report, has_destination=True, start_label="Start point", end_label="End point"):
+    stop = report.get("stop")
+    if stop == "no_start_pano":
+        return f"No Street View panorama found at the {start_label}."
+    if stop == "lookup_failed":
+        error = report.get("lookup_error")
+        return f"Street View lookup failed{': ' + error if error else '.'}"
+    if stop == "cancelled":
+        return "The route trace was cancelled before the destination was reached."
+    if not has_destination:
+        return None
+    if has_destination and report.get("end_pano_found") is False:
+        return f"No Street View panorama found at the {end_label}."
+    if stop == "loop":
+        return "A loop was detected before reaching the destination."
+    if stop == "no_forward_link":
+        return "No forward Street View link leads toward the destination."
+    if stop == "dead_end":
+        return "A dead end was reached before the destination."
+    if stop == "limit":
+        return "The destination was not reached before the image limit."
+    if stop != "reached":
+        return f"The destination was not reached (trace stopped: {stop or 'unknown'})."
+    return None
 
 def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
                                existing_data=None, prepend=False):
@@ -837,24 +913,43 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 self.send_json({"ok": True})
 
         elif parsed.path == "/api/scan":
-            s_lat, s_lon = extract_coords(payload.get("start_link", ""))
-            e_lat, e_lon = extract_coords(payload.get("end_link", ""))
-            if not s_lat or not e_lat:
-                return self.send_json({"ok": False, "error": "Invalid Google Maps URLs. Ensure @lat,lon is in the link."}, 400)
-            panos = trace_road_panos(s_lat, s_lon, e_lat, e_lon, max_limit=250)
+            (s_lat, s_lon), error = parse_point_link(payload.get("start_link", ""), "Start")
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
+            (e_lat, e_lon), error = parse_point_link(payload.get("end_link", ""), "End")
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
+            report = {}
+            panos = trace_road_panos(s_lat, s_lon, e_lat, e_lon, max_limit=250, report=report)
+            error = trace_failure_message(report)
+            if error:
+                missing_pano = (
+                    report.get("stop") == "no_start_pano"
+                    or (report.get("stop") != "lookup_failed" and report.get("end_pano_found") is False)
+                )
+                code = 404 if missing_pano else 422
+                return self.send_json({"ok": False, "error": error, "report": report}, code)
             est_mb = round(sum(estimate_panorama_bytes(pano) for pano in panos) / MEBIBYTE, 1)
-            self.send_json({"ok": True, "count": len(panos), "est_mb": est_mb})
+            self.send_json({
+                "ok": True,
+                "count": len(panos),
+                "est_mb": est_mb,
+                "report": report,
+                "destination_reached": report["stop"] == "reached"
+            })
 
         elif parsed.path == "/api/download":
             tour_name = sanitize_folder_name(payload.get("name", ""))
-            s_lat, s_lon = extract_coords(payload.get("start_link", ""))
-            e_lat, e_lon = extract_coords(payload.get("end_link", ""))
+            (s_lat, s_lon), error = parse_point_link(payload.get("start_link", ""), "Start")
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
+            (e_lat, e_lon), error = parse_point_link(payload.get("end_link", ""), "End")
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
             try:
                 limit = int(payload.get("limit", 50))
             except (TypeError, ValueError):
                 return self.send_json({"ok": False, "error": "Image count must be a positive number."}, 400)
-            if not s_lat or not e_lat:
-                return self.send_json({"ok": False, "error": "Invalid Start or End link."}, 400)
             if limit < 1:
                 return self.send_json({"ok": False, "error": "Image count must be a positive number."}, 400)
 
@@ -863,9 +958,16 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 if os.path.exists(tour_path):
                     raise FileExistsError("A tour with this name already exists. Choose another name.")
                 update_job_status(status, message="Tracing road...")
-                panos = trace_road_panos(s_lat, s_lon, e_lat, e_lon, max_limit=limit)
-                if not panos:
-                    raise RuntimeError("No Street View found at start location.")
+                report = {}
+                panos = trace_road_panos(
+                    s_lat, s_lon, e_lat, e_lon, max_limit=limit,
+                    report=report, cancel=cancel
+                )
+                if report["stop"] == "cancelled":
+                    return
+                error = trace_failure_message(report)
+                if error:
+                    raise RuntimeError(error)
                 background_download_worker(status, cancel, tour_name, tour_path, panos)
 
             if not jobs.start_job("download", tour_name, work):
@@ -880,8 +982,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": False, "error": "Image count must be a positive number."}, 400)
             if extra_count < 1:
                 return self.send_json({"ok": False, "error": "Image count must be a positive number."}, 400)
-            end_link = payload.get("end_link", "").strip()
-            e_lat, e_lon = extract_coords(end_link) if end_link else (None, None)
+            end_link = payload.get("end_link", "")
+            (e_lat, e_lon), error = parse_point_link(end_link, "End", optional=True)
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
+            has_destination = e_lat is not None and e_lon is not None
 
             def work(status, cancel):
                 tour_path = safe_tour_path(tour_name)
@@ -891,20 +996,33 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 with open(json_file, "r", encoding="utf-8") as f:
                     existing_data = json.load(f)
                 if not isinstance(existing_data, list) or not existing_data:
-                    raise ValueError("Tour has no panoramas to extend.")
+                    raise ValueError("Tour has no ending panorama to extend from.")
 
                 last = existing_data[-1]
+                if not isinstance(last, dict) or not valid_tour_point(last.get("lat"), last.get("lon")):
+                    raise ValueError("Tour's ending panorama has missing or out-of-range coordinates.")
                 prev = existing_data[-2] if len(existing_data) >= 2 else last
+                if not isinstance(prev, dict) or not valid_tour_point(prev.get("lat"), prev.get("lon")):
+                    raise ValueError("Tour's previous panorama has missing or out-of-range coordinates.")
                 last_bearing = get_bearing(prev["lat"], prev["lon"], last["lat"], last["lon"]) if len(existing_data) >= 2 else math.degrees(last["heading"])
                 skip_ids = {item["id"] for item in existing_data}
                 update_job_status(status, message="Tracing route ahead...")
+                report = {}
                 panos = trace_road_panos(
                     last["lat"], last["lon"],
                     end_lat=e_lat, end_lon=e_lon,
                     initial_bearing=last_bearing,
                     max_limit=extra_count + 1,
-                    skip_ids=set()
+                    skip_ids=set(), report=report, cancel=cancel
                 )
+                if report["stop"] == "cancelled":
+                    return
+                error = trace_failure_message(
+                    report, has_destination,
+                    start_label="tour's ending panorama"
+                )
+                if error:
+                    raise RuntimeError(error)
                 new_panos = [p for p in panos if p.id not in skip_ids][:extra_count]
                 if not new_panos:
                     raise RuntimeError("No further panoramas found ahead.")
@@ -922,8 +1040,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": False, "error": "Image count must be a positive number."}, 400)
             if extra_count < 1:
                 return self.send_json({"ok": False, "error": "Image count must be a positive number."}, 400)
-            end_link = payload.get("end_link", "").strip()
-            e_lat, e_lon = extract_coords(end_link) if end_link else (None, None)
+            end_link = payload.get("end_link", "")
+            (e_lat, e_lon), error = parse_point_link(end_link, "End", optional=True)
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
+            has_destination = e_lat is not None and e_lon is not None
 
             def work(status, cancel):
                 tour_path = safe_tour_path(tour_name)
@@ -933,24 +1054,36 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 with open(json_file, "r", encoding="utf-8") as f:
                     existing_data = json.load(f)
                 if not isinstance(existing_data, list) or not existing_data:
-                    raise ValueError("Tour has no starting panorama.")
+                    raise ValueError("Tour has no starting panorama to prepend from.")
 
                 first = existing_data[0]
-                if not isinstance(first, dict) or "lat" not in first or "lon" not in first:
-                    raise ValueError("Tour has invalid starting panorama coordinates.")
+                if not isinstance(first, dict) or not valid_tour_point(first.get("lat"), first.get("lon")):
+                    raise ValueError("Tour's starting panorama has missing or out-of-range coordinates.")
                 if len(existing_data) >= 2:
+                    second = existing_data[1]
+                    if not isinstance(second, dict) or not valid_tour_point(second.get("lat"), second.get("lon")):
+                        raise ValueError("Tour's next panorama has missing or out-of-range coordinates.")
                     forward_bearing = get_bearing(first["lat"], first["lon"], existing_data[1]["lat"], existing_data[1]["lon"])
                 else:
                     forward_bearing = math.degrees(first.get("heading", 0))
                 backward_bearing = (forward_bearing + 180) % 360
                 existing_ids = {item.get("id") for item in existing_data if isinstance(item, dict)}
                 update_job_status(status, message="Tracing route behind...")
+                report = {}
                 panos = trace_road_panos(
                     first["lat"], first["lon"],
                     end_lat=e_lat, end_lon=e_lon,
                     initial_bearing=backward_bearing,
-                    max_limit=extra_count + 1
+                    max_limit=extra_count + 1, report=report, cancel=cancel
                 )
+                if report["stop"] == "cancelled":
+                    return
+                error = trace_failure_message(
+                    report, has_destination,
+                    start_label="tour's starting panorama"
+                )
+                if error:
+                    raise RuntimeError(error)
                 new_panos = [p for p in panos if p.id not in existing_ids][:extra_count]
                 if not new_panos:
                     raise RuntimeError("No further panoramas found behind the tour start.")

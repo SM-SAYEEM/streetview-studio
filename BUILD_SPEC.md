@@ -212,8 +212,8 @@ Do them in this order. Commit after each card.
 - [x] **D3** save depth maps
 - [x] **D4** master image quality and disk space
 - [x] **V2** viewing copies
-- [ ] **S5** scan stop reason
-- [ ] **S6** coordinate and link validation
+- [x] **S5** scan stop reason
+- [x] **S6** coordinate and link validation
 - [ ] **H1** historical inventory
 - [ ] **H2** match captures to the route
 - [ ] **H3** year selection screen
@@ -638,6 +638,8 @@ It is optional for readers: legacy tours do not have it.
 
 #### M2. Optional
 Group year folders under one place heading (display only). "Show in folder" button.
+
+**Future shortcut note:** After all core work is complete, add smooth keyboard zoom-in/out with `+` / `-` HFOV easing and shortcuts for the remaining HUD buttons in `studio/viewer.js`.
 
 ---
 

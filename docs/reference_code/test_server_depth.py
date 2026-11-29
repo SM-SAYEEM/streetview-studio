@@ -388,5 +388,183 @@ class DepthArchive(unittest.TestCase):
             server.TOURS_DIR = previous_tours_dir
 
 
+class ScanTracing(unittest.TestCase):
+    def setUp(self):
+        self.panos = [
+            types.SimpleNamespace(id=f"p{index}", lat=index * 0.001, lon=0.0, links=[])
+            for index in range(5)
+        ]
+        for current, following in zip(self.panos, self.panos[1:]):
+            current.links.append(types.SimpleNamespace(pano=following, direction=0.0))
+
+    def trace(self, end_index=4, end_found=True, max_limit=20, cancel=None,
+              initial_bearing=None, broken_id=None):
+        start = self.panos[0]
+        end = self.panos[end_index] if end_found else None
+        end_lat, end_lon = self.panos[end_index].lat, self.panos[end_index].lon
+        by_id = {pano.id: pano for pano in self.panos}
+
+        def find_panorama(lat, lon, session=None):
+            if (lat, lon) == (start.lat, start.lon):
+                return start
+            if (lat, lon) == (end_lat, end_lon):
+                return end
+            return None
+
+        def find_by_id(pano_id, session=None):
+            if pano_id == broken_id:
+                raise OSError("lookup timed out")
+            return by_id.get(pano_id)
+
+        report = {}
+        with patch.object(server.streetview, "find_panorama", side_effect=find_panorama), \
+                patch.object(server.streetview, "find_panorama_by_id", side_effect=find_by_id):
+            result = server.trace_road_panos(
+                start.lat, start.lon, end_lat, end_lon,
+                initial_bearing=initial_bearing, max_limit=max_limit,
+                report=report, session=object(), cancel=cancel
+            )
+        self.assertIn("end_pano_found", report)
+        self.assertEqual(report["destination_reached"], report["stop"] == "reached")
+        return result, report
+
+    def test_trace_reports_every_stop_reason_and_end_presence(self):
+        _, report = self.trace()
+        self.assertEqual(report["stop"], "reached")
+        self.assertTrue(report["end_pano_found"])
+
+        _, report = self.trace(max_limit=2)
+        self.assertEqual(report["stop"], "limit")
+        self.assertFalse(report["destination_reached"])
+        self.assertIsNone(server.trace_failure_message({"stop": "limit"}, has_destination=False))
+
+        self.panos[2].links.clear()
+        _, report = self.trace(end_index=4, end_found=False)
+        self.assertEqual(report["stop"], "dead_end")
+        self.assertFalse(report["end_pano_found"])
+
+        sharp = types.SimpleNamespace(id="sharp", lat=1.0, lon=1.0, links=[])
+        self.panos[0].links = [types.SimpleNamespace(pano=sharp, direction=3.141592653589793)]
+        _, report = self.trace(end_found=False, initial_bearing=0.0)
+        self.assertEqual(report["stop"], "no_forward_link")
+
+        self.panos[0].links = [types.SimpleNamespace(pano=self.panos[1], direction=0.0)]
+        self.panos[1].links = [types.SimpleNamespace(pano=self.panos[2], direction=0.0)]
+        self.panos[2].links = [types.SimpleNamespace(pano=self.panos[3], direction=0.0)]
+        self.panos[3].links = [
+            types.SimpleNamespace(pano=self.panos[2], direction=3.141592653589793),
+            types.SimpleNamespace(pano=self.panos[0], direction=3.141592653589793),
+        ]
+        _, report = self.trace(end_index=4, end_found=False)
+        self.assertEqual(report["stop"], "loop")
+
+        _, report = self.trace(broken_id="p1")
+        self.assertEqual(report["stop"], "lookup_failed")
+        self.assertIn("lookup_error", report)
+
+        _, report = self.trace(cancel=types.SimpleNamespace(is_set=lambda: True))
+        self.assertEqual(report["stop"], "cancelled")
+
+        with patch.object(server.streetview, "find_panorama", return_value=None):
+            report = {}
+            result = server.trace_road_panos(0.0, 0.0, report=report, session=object())
+        self.assertEqual((result, report["stop"], report["end_pano_found"]), ([], "no_start_pano", False))
+
+
+class ScanValidation(unittest.TestCase):
+    def post(self, path, payload):
+        body = json.dumps(payload).encode("utf-8")
+        handler = types.SimpleNamespace(
+            path=path,
+            headers={"Content-Length": str(len(body)), "Content-Type": "application/json"},
+            request_allowed=lambda: True,
+            rfile=io.BytesIO(body),
+            send_json=lambda data, code=200: setattr(handler, "response", (data, code)),
+        )
+        server.StudioHandler.do_POST(handler)
+        return handler.response
+
+    def test_scan_accepts_zero_and_reports_destination_status(self):
+        def trace(start_lat, start_lon, end_lat, end_lon, max_limit, report):
+            self.assertEqual((start_lat, start_lon), (0.0, 0.0))
+            self.assertEqual((end_lat, end_lon), (0.0, 1.0))
+            report.update(stop="reached", end_pano_found=True, destination_reached=True)
+            return [types.SimpleNamespace(image_sizes=[types.SimpleNamespace(x=100, y=50)])]
+
+        with patch.object(server, "trace_road_panos", side_effect=trace):
+            response, code = self.post("/api/scan", {
+                "start_link": "https://maps.google.com/maps/@0,0,3z",
+                "end_link": "https://maps.google.com/maps/@0,1,3z",
+            })
+        self.assertEqual(code, 200)
+        self.assertTrue(response["destination_reached"])
+        self.assertEqual(response["report"]["stop"], "reached")
+
+    def test_short_links_and_out_of_range_points_have_distinct_errors(self):
+        start = "https://maps.google.com/maps/@23,90,3z"
+        end = "https://maps.google.com/maps/@91,90,3z"
+        short, short_code = self.post("/api/scan", {
+            "start_link": "https://maps.app.goo.gl/example",
+            "end_link": end,
+        })
+        out_of_range, range_code = self.post("/api/download", {
+            "name": "test",
+            "start_link": start,
+            "end_link": end,
+        })
+        extend, extend_code = self.post("/api/extend", {
+            "name": "test",
+            "end_link": "https://maps.google.com/maps/@91,90,3z",
+        })
+        prepend, prepend_code = self.post("/api/prepend", {
+            "name": "test",
+            "end_link": "https://maps.app.goo.gl/example",
+        })
+
+        self.assertEqual((short_code, range_code, extend_code, prepend_code), (400, 400, 400, 400))
+        self.assertIn("short maps.app.goo.gl", short["error"])
+        self.assertIn("out of range", out_of_range["error"])
+        self.assertIn("out of range", extend["error"])
+        self.assertIn("short maps.app.goo.gl", prepend["error"])
+
+    def test_scan_distinguishes_missing_end_and_incomplete_route(self):
+        def trace(*args, report, **kwargs):
+            report.update(stop="dead_end", end_pano_found=False, destination_reached=False)
+            return []
+
+        with patch.object(server, "trace_road_panos", side_effect=trace):
+            no_end, no_end_code = self.post("/api/scan", {
+                "start_link": "https://maps.google.com/maps/@23,90,3z",
+                "end_link": "https://maps.google.com/maps/@23,91,3z",
+            })
+        self.assertEqual(no_end_code, 404)
+        self.assertIn("No Street View panorama found at the End", no_end["error"])
+
+        def no_start_trace(*args, report, **kwargs):
+            report.update(stop="no_start_pano", end_pano_found=False, destination_reached=False)
+            return []
+
+        with patch.object(server, "trace_road_panos", side_effect=no_start_trace):
+            no_start, no_start_code = self.post("/api/scan", {
+                "start_link": "https://maps.google.com/maps/@23,90,3z",
+                "end_link": "https://maps.google.com/maps/@23,91,3z",
+            })
+        self.assertEqual(no_start_code, 404)
+        self.assertIn("No Street View panorama found at the Start", no_start["error"])
+
+        def loop_trace(*args, report, **kwargs):
+            report.update(stop="loop", end_pano_found=True, destination_reached=False)
+            return []
+
+        with patch.object(server, "trace_road_panos", side_effect=loop_trace):
+            loop, loop_code = self.post("/api/scan", {
+                "start_link": "https://maps.google.com/maps/@23,90,3z",
+                "end_link": "https://maps.google.com/maps/@23,91,3z",
+            })
+        self.assertEqual(loop_code, 422)
+        self.assertIn("loop was detected", loop["error"])
+        self.assertFalse(loop["report"]["destination_reached"])
+
+
 if __name__ == "__main__":
     unittest.main()
