@@ -6,6 +6,7 @@ const routeMapCanvas = document.getElementById('route-map-canvas');
 
 let viewer = null;
 let tourData = [];
+let hasViewCopies = false;
 let currentIndex = 0;
 let routeMapContext = null;
 let routeMapPoints = [];
@@ -82,6 +83,7 @@ function loadTourData() {
         .then(res => res.json())
         .then(data => {
             tourData = data;
+            hasViewCopies = tourData.some(item => Boolean(item.view_file));
             resizeRouteMap();
             initViewer();
         })
@@ -91,16 +93,37 @@ function loadTourData() {
         });
 }
 
+function panoUrl(item) {
+    const file = params.get('hd') === '1' ? item.file : (item.view_file || item.file);
+    const relativePath = file.replace(/\\/g, '/');
+    const encodedPath = relativePath.split('/').map(encodeURIComponent).join('/');
+    return `/tours/${encodeURIComponent(tourName)}/${encodedPath}`;
+}
+
 function initViewer() {
     const scenes = {};
     tourData.forEach((item, idx) => {
         scenes["scene_" + idx] = {
             type: "equirectangular",
-            panorama: `/tours/${encodeURIComponent(tourName)}/${item.file}`,
+            panorama: panoUrl(item),
             ignoreGPanoXMP: new URLSearchParams(location.search).has('noxmp'),
             autoLoad: true
         };
     });
+
+    const hdButton = document.getElementById('btn-hd');
+    const hdEnabled = params.get('hd') === '1';
+    if (!hasViewCopies) {
+        hdButton.disabled = true;
+        hdButton.textContent = 'HD (Master)';
+        hdButton.setAttribute('aria-pressed', 'true');
+        hdButton.title = 'This tour has no 8K viewing copies; playing master images.';
+    } else {
+        hdButton.disabled = false;
+        hdButton.textContent = hdEnabled ? 'HD ✓ (Master)' : 'HD';
+        hdButton.setAttribute('aria-pressed', String(hdEnabled));
+        hdButton.title = hdEnabled ? 'Load the viewing copies' : 'Load the full-resolution master';
+    }
 
     const initialYaw = getRoadForwardYaw(0);
 
@@ -176,7 +199,7 @@ function updatePreloadCache() {
 
         const image = new Image();
         preloadedImages.set(idx, image);
-        image.src = `/tours/${encodeURIComponent(tourName)}/${tourData[idx].file}`;
+        image.src = panoUrl(tourData[idx]);
     });
 }
 
@@ -843,6 +866,15 @@ function setupControls() {
 
     document.getElementById('btn-sway').addEventListener('click', toggleSway);
     document.getElementById('btn-fullscreen').addEventListener('click', toggleFullscreen);
+    document.getElementById('btn-hd').addEventListener('click', () => {
+        const nextUrl = new URL(window.location.href);
+        if (nextUrl.searchParams.get('hd') === '1') {
+            nextUrl.searchParams.delete('hd');
+        } else {
+            nextUrl.searchParams.set('hd', '1');
+        }
+        window.location.assign(nextUrl.href);
+    });
 
     // ড্রাইভিং কিবোর্ড কন্ট্রোল
     window.addEventListener('keydown', (e) => {

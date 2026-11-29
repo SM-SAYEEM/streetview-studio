@@ -156,6 +156,8 @@ input:focus { border-color: var(--primary); }
 .btn.small:hover:not(:disabled) { background: #323846; color: #fff; border-color: #64748b; }
 .btn.danger { background: rgba(239, 68, 68, 0.18); color: var(--danger); border: 1px solid rgba(239, 68, 68, 0.35); }
 .btn.danger:hover { background: var(--danger); color: #fff; }
+.btn.view-copies-active { background: var(--success); color: #fff; border: 1px solid rgba(16, 185, 129, 0.6); }
+.btn.view-copies-active:hover:not(:disabled) { background: #059669; }
 
 .hidden { display: none !important; }
 

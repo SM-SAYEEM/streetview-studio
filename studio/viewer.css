@@ -98,6 +98,27 @@ body.zen-mode {
     background: #3b82f6;
 }
 
+#btn-hd {
+    background: rgba(255, 255, 255, 0.12);
+    border: none;
+    color: #fff;
+    padding: 5px 9px;
+    border-radius: 12px;
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+#btn-hd:hover,
+#btn-hd[aria-pressed="true"] {
+    background: #3b82f6;
+}
+
+#btn-hd:disabled {
+    opacity: 1;
+    cursor: default;
+}
+
 /* ডানপাশের স্ক্রলযোগ্য মিনিম্যাপ (সর্বোচ্চ ~২২টি দাগ দেখাবে, বাকি স্ক্রল হবে) */
 #step-minimap {
     position: fixed;

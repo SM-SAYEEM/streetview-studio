@@ -12,11 +12,13 @@ from tkinter import filedialog
 from email import policy
 from email.parser import BytesParser
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from PIL import Image
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from streetlevel import streetview
 import jobs
 from download_one import download_one
 from helpers import TimeoutSession, pano_record, save_depth, write_json_atomic
+from view_copy import make_view_copy
 
 PORT = 8080
 if getattr(sys, "frozen", False):
@@ -155,6 +157,37 @@ def increment_job_count(status, name, current=None):
         status["counts"][name] += 1
         if current is not None:
             status["current"] = current
+
+def tour_file_exists(tour_path, relative_path):
+    if not isinstance(relative_path, str) or not relative_path:
+        return False
+    root = os.path.realpath(tour_path)
+    full_path = os.path.realpath(os.path.join(root, relative_path))
+    try:
+        inside = os.path.commonpath([root, full_path]) == root
+    except ValueError:
+        inside = False
+    return inside and os.path.isfile(full_path)
+
+def tour_view_copy_flags(tour_path, tour_data):
+    has_view_copies = False
+    has_large_master = False
+    for entry in tour_data:
+        if not isinstance(entry, dict):
+            continue
+        if tour_file_exists(tour_path, entry.get("view_file")):
+            has_view_copies = True
+        master_file = entry.get("file")
+        if not tour_file_exists(tour_path, master_file):
+            continue
+        master_path = os.path.realpath(os.path.join(tour_path, master_file))
+        try:
+            with Image.open(master_path) as image:
+                if image.width > 8192:
+                    has_large_master = True
+        except OSError:
+            continue
+    return has_view_copies, has_large_master and not has_view_copies
 
 def estimate_panorama_bytes(pano):
     if pano is None:
@@ -332,6 +365,10 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
                 continue
             raise
 
+        view_filename = os.path.splitext(filename)[0] + ".jpg"
+        view_path = os.path.join(tour_path, "view", view_filename)
+        view_copy_created = make_view_copy(filepath, view_path)
+
         image_size_bytes = os.path.getsize(filepath)
         if len(size_samples) < 2:
             size_samples.append(image_size_bytes)
@@ -378,6 +415,8 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
         route_index = planned_item.get("route_index") if planned_item else None
         if (isinstance(route_index, int) and not isinstance(route_index, bool)):
             entry["route_index"] = route_index
+        if view_copy_created:
+            entry["view_file"] = os.path.join("view", view_filename).replace(os.sep, "/")
         downloaded_data.append(entry)
 
         # প্রতি ছবি নামার সাথে সাথে JSON সেভ রাখা যাতে মাঝপথে থামলেও ডেটা নষ্ট না হয়
@@ -395,6 +434,60 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
     else:
         with jobs.JOB_LOCK:
             status["message"] = f"Completed! {status['counts']['done']} panoramas saved."
+            status["finished_tours"].append(tour_name)
+
+def make_view_copies_worker(status, cancel, tour_name, tour_path):
+    json_file = os.path.join(tour_path, "tour_data.json")
+    if not os.path.isdir(tour_path) or not os.path.isfile(json_file):
+        raise FileNotFoundError("Tour not found.")
+    with open(json_file, "r", encoding="utf-8") as file:
+        tour_data = json.load(file)
+    if not isinstance(tour_data, list):
+        raise ValueError("Tour data must be a JSON list.")
+
+    update_job_status(
+        status, total=len(tour_data), current=0,
+        message=f"Creating viewing copies for {tour_name}..."
+    )
+    view_dir = os.path.join(tour_path, "view")
+    if os.path.islink(view_dir):
+        raise ValueError("The tour's view directory must not be a symbolic link.")
+
+    for index, entry in enumerate(tour_data):
+        if cancel.is_set():
+            break
+        if not isinstance(entry, dict):
+            raise ValueError(f"Tour entry {index + 1} is invalid.")
+        filename = entry.get("file")
+        if not isinstance(filename, str) or not filename or os.path.basename(filename) != filename:
+            raise ValueError(f"Tour entry {index + 1} has an invalid image filename.")
+
+        master_path = os.path.join(tour_path, filename)
+        if not os.path.isfile(master_path):
+            raise FileNotFoundError(f"Master image not found: {filename}")
+        view_filename = os.path.splitext(filename)[0] + ".jpg"
+        view_file = os.path.join("view", view_filename).replace(os.sep, "/")
+        view_path = os.path.join(view_dir, view_filename)
+
+        if entry.get("view_file") == view_file and os.path.isfile(view_path):
+            increment_job_count(status, "skipped", index + 1)
+            continue
+
+        if make_view_copy(master_path, view_path):
+            entry["view_file"] = view_file
+            write_json_atomic(json_file, tour_data)
+            increment_job_count(status, "done", index + 1)
+        else:
+            increment_job_count(status, "skipped", index + 1)
+
+    if cancel.is_set():
+        update_job_status(status, message="Cancellation requested. Completed viewing copies were kept.")
+    else:
+        with jobs.JOB_LOCK:
+            status["message"] = (
+                f"Completed! {status['counts']['done']} viewing copies created; "
+                f"{status['counts']['skipped']} skipped."
+            )
             status["finished_tours"].append(tour_name)
 
 class StudioHandler(SimpleHTTPRequestHandler):
@@ -419,6 +512,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
             inside = os.path.commonpath([root, full]) == root
         except ValueError:
             inside = False
+        if inside and not os.path.exists(full) and os.path.basename(os.path.dirname(full)) == "view":
+            full = os.path.join(os.path.dirname(os.path.dirname(full)), os.path.basename(full))
         return full if inside else os.path.join(root, "__not_found__")
 
     def send_json(self, data, code=200):
@@ -491,6 +586,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         sidecars = (
             ("meta", ".json", "metadata"),
             ("depth", ".npz", "depth map"),
+            ("view", ".jpg", "viewing copy"),
         )
         for directory, extension, label in sidecars:
             sidecar_dir = os.path.join(t_path, directory)
@@ -546,7 +642,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     try:
                         with open(json_file, "r", encoding="utf-8") as f:
                             data = json.load(f)
-                        size_bytes = sum(os.path.getsize(os.path.join(t_path, fn)) for fn in os.listdir(t_path) if os.path.isfile(os.path.join(t_path, fn)))
+                        has_view_copies, needs_view_copies = tour_view_copy_flags(t_path, data)
+                        size_bytes = sum(
+                            os.path.getsize(os.path.join(root, filename))
+                            for root, _, filenames in os.walk(t_path)
+                            for filename in filenames
+                        )
                         tours.append({
                             "name": name,
                             "count": len(data),
@@ -554,7 +655,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
                             "start_lat": data[0]["lat"] if data else None,
                             "start_lon": data[0]["lon"] if data else None,
                             "end_lat": data[-1]["lat"] if data else None,
-                            "end_lon": data[-1]["lon"] if data else None
+                            "end_lon": data[-1]["lon"] if data else None,
+                            "has_view_copies": has_view_copies,
+                            "needs_view_copies": needs_view_copies
                         })
                     except Exception:
                         pass
@@ -669,6 +772,69 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 globals()["TOURS_DIR"] = resolve_tours_directory(CONFIG["tours_directory"])
                 os.makedirs(TOURS_DIR, exist_ok=True)
                 self.send_json({"ok": True, "config": CONFIG})
+
+        elif parsed.path == "/api/view-copies":
+            tour_name = payload.get("name", "")
+            if not isinstance(tour_name, str) or not tour_name:
+                return self.send_json({"ok": False, "error": "Select a tour."}, 400)
+            try:
+                tour_path = safe_tour_path(tour_name)
+            except ValueError:
+                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+            if not os.path.isdir(tour_path) or not os.path.isfile(os.path.join(tour_path, "tour_data.json")):
+                return self.send_json({"ok": False, "error": "Tour not found."}, 404)
+
+            def work(status, cancel):
+                make_view_copies_worker(status, cancel, tour_name, tour_path)
+
+            if not jobs.start_job("view-copies", tour_name, work):
+                return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
+            self.send_json({"ok": True})
+
+        elif parsed.path == "/api/delete-view-copies":
+            tour_name = payload.get("name", "")
+            if not isinstance(tour_name, str) or not tour_name:
+                return self.send_json({"ok": False, "error": "Select a tour."}, 400)
+            with jobs.JOB_LOCK:
+                if jobs.job_status["active"]:
+                    return self.send_json({"ok": False, "error": "Wait for the running job to finish."}, 409)
+                try:
+                    tour_path = safe_tour_path(tour_name)
+                except ValueError:
+                    return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+                json_file = os.path.join(tour_path, "tour_data.json")
+                if not os.path.isdir(tour_path) or not os.path.isfile(json_file):
+                    return self.send_json({"ok": False, "error": "Tour not found."}, 404)
+                try:
+                    with open(json_file, "r", encoding="utf-8") as file:
+                        tour_data = json.load(file)
+                except (json.JSONDecodeError, OSError) as error:
+                    return self.send_json({"ok": False, "error": f"Could not read tour data: {error}"}, 500)
+                if not isinstance(tour_data, list):
+                    return self.send_json({"ok": False, "error": "Tour data must be a JSON list."}, 500)
+
+                changed = False
+                for entry in tour_data:
+                    if isinstance(entry, dict) and "view_file" in entry:
+                        del entry["view_file"]
+                        changed = True
+                if changed:
+                    try:
+                        write_json_atomic(json_file, tour_data)
+                    except OSError as error:
+                        return self.send_json({"ok": False, "error": f"Could not update tour data: {error}"}, 500)
+
+                view_dir = os.path.join(tour_path, "view")
+                try:
+                    if os.path.islink(view_dir):
+                        os.remove(view_dir)
+                    elif os.path.isdir(view_dir):
+                        shutil.rmtree(view_dir)
+                    elif os.path.exists(view_dir):
+                        return self.send_json({"ok": False, "error": "The tour's view path is not a directory."}, 500)
+                except OSError as error:
+                    return self.send_json({"ok": False, "error": f"Could not delete viewing copies: {error}"}, 500)
+                self.send_json({"ok": True})
 
         elif parsed.path == "/api/scan":
             s_lat, s_lon = extract_coords(payload.get("start_link", ""))

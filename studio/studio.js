@@ -300,6 +300,17 @@ function renderTours(tours) {
             return node;
         };
         button('Open Viewer', 'primary', () => openViewer(t.name));
+        const hasViewCopies = Boolean(t.has_view_copies);
+        const needsViewCopies = Boolean(t.needs_view_copies);
+        const viewCopyButton = button(
+            hasViewCopies ? 'Delete View Copies' : (needsViewCopies ? 'Make View Copies' : '8K Ready'),
+            hasViewCopies ? 'view-copies-active' : 'secondary',
+            () => toggleViewCopies(t.name, viewCopyButton, hasViewCopies)
+        );
+        if (!hasViewCopies && !needsViewCopies) {
+            viewCopyButton.disabled = true;
+            viewCopyButton.title = 'All master images are 8192px wide or smaller.';
+        }
         if (!t.capture_year) button('Extend (+)', 'secondary', () => extendTour(t.name));
         const trim = button('Trim (-)', 'secondary', () => openTrimModal(t.name, t.count));
         if (t.count <= 1) {
@@ -312,6 +323,40 @@ function renderTours(tours) {
         card.append(meta, actions);
         toursList.appendChild(card);
     });
+}
+
+async function toggleViewCopies(tourName, button, hasViewCopies) {
+    const deleting = hasViewCopies;
+    const prompt = deleting
+        ? `Delete viewing copies for "${tourName}"? Full-resolution master images will remain.`
+        : `Create 8K viewing copies for "${tourName}"? The full-resolution master images will remain.`;
+    if (!window.confirm(prompt)) return;
+
+    button.disabled = true;
+    let jobStarted = false;
+    try {
+        const endpoint = deleting ? '/api/delete-view-copies' : '/api/view-copies';
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: tourName })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            alert(data.error || (deleting ? "Could not delete viewing copies." : "Could not start viewing-copy generation."));
+            return;
+        }
+        if (deleting) {
+            await loadTours();
+        } else {
+            jobStarted = true;
+            startProgressPolling();
+        }
+    } catch (err) {
+        alert(deleting ? "Server error while deleting viewing copies." : "Server error while creating viewing copies.");
+    } finally {
+        if (!jobStarted) button.disabled = false;
+    }
 }
 
 function openViewer(tourName) {

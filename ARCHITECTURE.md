@@ -17,6 +17,7 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 ├── jobs.py                         # Single-job manager, shared status, lock and cancellation event
 ├── download_one.py                 # Retry, decode-check, and atomically promote panorama images
 ├── helpers.py                      # Request timeouts and atomic JSON persistence utilities
+├── view_copy.py                    # Create 8192 px viewing copies while preserving metadata
 ├── ARCHITECTURE.md                 # Current implemented system blueprint (this file)
 ├── ROADMAP.md                      # Future feature backlog & task checklist for Builder AI
 ├── README.md                       # Public GitHub documentation & setup guide
@@ -36,7 +37,8 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 └── tours/                          # User road archives (ignored by Git via .gitignore)
     └── <Tour_Name>/                # Self-contained road tour directory
         ├── tour_data.json          # Ordered panorama sequence metadata
-        └── pano_001.jpg ...        # Full-resolution equirectangular panoramas (~13-14 MB each)
+        ├── pano_001.jpg ...        # Full-resolution equirectangular panorama masters
+        └── view/                   # Optional 8192 px viewer copies; masters remain unchanged
 ```
 
 ## 3. Golden Rules (Backward Compatibility & Portability)
@@ -54,7 +56,7 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 ## 5. Implemented Backend REST API (`server.py`)
 - `GET /api/config` & `POST /api/config`: Reads or atomically saves `config.json`. Missing config is created at server startup with default tours path, slideshow interval, Zen timeout, and panorama zoom.
 - `GET /api/browse-folder`: Opens the native Windows folder picker with `tkinter.filedialog.askdirectory()` and returns the selected tours directory or a cancelled response.
-- `GET /api/tours`: Scans `tours/*` for valid `tour_data.json`, calculates total MB size, and returns start/end GPS coordinates.
+- `GET /api/tours`: Scans `tours/*` for valid `tour_data.json`, calculates total MB size recursively with `os.walk`, and returns start/end GPS coordinates.
 - `GET /api/backgrounds`: Scans `studio/backgrounds/` for `.jpg/.jpeg/.png/.webp` files.
 - `GET /api/audio`: Case-insensitively lists regular `.mp3`, `.ogg`, and `.wav` files in `studio/audio/` and returns the selected file URL. `POST /api/upload-audio`, `/api/select-audio`, and `/api/delete-audio` support bounded audio uploads, playback selection, and confirmed dashboard removal; upload responses include the refreshed file list.
 - `GET /api/config` creates a missing configuration with the default panorama quality set to Zoom 5; an existing `config.json` value is retained, including a saved Zoom 3 or 4.
@@ -64,6 +66,7 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 - **Atomic archive pipeline:** Metadata lookups share a `TimeoutSession` with a 20-second request timeout. Before downloading, the worker estimates image bytes from each panorama's largest offered tier and requires that estimate plus a 10% safety margin to fit in `shutil.disk_usage(TOURS_DIR).free`. Each master is downloaded at its largest offered tier (Zoom 5 when available) with JPEG quality 95, writes a `.part.jpg`, retries up to three times, verifies a full decode and the expected dimensions, then atomically replaces the final image. Existing images count as complete only after the same validation. After the first one or two saved images, their measured file sizes update the estimate for remaining images. `tour_data.json` is written through a flushed/fsynced temporary file and atomic replace, and entries are added only after the image is in place. A failed current-imagery download stops the job to preserve route continuity; a tour marked with `capture_year` records that position as failed and continues.
 - **Panorama metadata archive:** Each accepted image gets an atomic `meta/pano_NNN.json` sidecar from `pano_record`, including capture date, image sizes, angles, links, source fields, and JSON-serializable address when available. Tour entries keep the legacy fields unchanged and add optional date, pitch/roll, width/height, and planned `route_index` for year tours. Trim removes the matching sidecar when present. The viewer continues to open legacy tours that have neither `meta/` nor optional fields.
 - **Depth map archive:** The download worker fetches each panorama by ID with `download_depth=True`, retries the lookup without depth if that request raises, and stores an available depth map atomically as `depth/pano_NNN.npz`. Missing depth does not block the image download, and trim removes the matching depth sidecar when present.
+- **Viewing copies:** After each master download, `make_view_copy` creates an 8192 px JPEG under `view/` only when the master is wider than 8192 px. Successful entries receive optional `view_file`; `POST /api/view-copies` runs a cancellable background job to backfill existing tours and atomically updates `tour_data.json` without modifying masters. `GET /api/tours` reports whether a declared viewing copy exists on disk and whether any master wider than 8192 px still needs one. `POST /api/delete-view-copies` uses `safe_tour_path` and `jobs.JOB_LOCK` to remove only `view/` and atomically clear `view_file` metadata. Dashboard cards offer confirmed Make/Delete actions or a disabled `8K Ready` state. Trim removes matching copies, and a missing `view/` asset falls back to its master.
 - `POST /api/scan`: Extracts `@lat,lon` from Start & End Google Maps URLs, traverses `pano.links` using weighted target+momentum bearing (`score = diff_target*0.6 + diff_momentum*0.4`), ensures the final destination panorama is included, and estimates disk size from each panorama's largest offered image tier.
 - **Scan quality guidance:** The dashboard still displays the saved zoom preference and recommends Zoom 5 when it is below 5; D4's archive worker always chooses each panorama's largest offered tier. P0 measured `0.2085 bytes/pixel` for the quality-95 archive-size estimate in `docs/reference_code/inventory.py`; the probe confirmed historical captures from 2022, 2015, and 2013 at a nearby highway point.
 - `POST /api/download`: The background job refuses an existing destination tour, checks available disk space before creating the tour or downloading images, then downloads panoramas at their largest offered tier and flushes `tour_data.json` incrementally after each image.
@@ -72,13 +75,14 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 - `POST /api/extend`: Appends panoramas forward from the last entry in `tour_data.json` using a numeric limit and an optional `end_link` for junction steering. Each image filename is checked against both existing metadata and files on disk.
 - `POST /api/prepend`: Traces backward from the first tour panorama using reverse route bearing and an optional target link, downloads new panoramas with non-conflicting filenames after existing indices, and prepends metadata in travel order without renaming existing files.
 - **Dashboard Job Status:** Polls `GET /api/status`; displays green `Engine Ready`, orange `Downloading...` during background work, and red `Server Offline` when the status endpoint is unreachable. The progress panel has a Cancel button, shows done/unavailable/failed/skipped/remaining counts, and keeps the final success, cancellation, or error visible after the job ends.
-- `POST /api/trim`: Removes a `first` or `last` panorama entry and its on-disk image from a tour under `jobs.JOB_LOCK`. `POST /api/trim-last` remains as a backward-compatible alias for trimming the last image. Both refuse to trim a tour with only one image and reject trimming while a background operation is active.
+- `POST /api/trim`: Removes a `first` or `last` panorama entry and its on-disk image plus matching `meta/`, `depth/`, and `view/` sidecars from a tour under `jobs.JOB_LOCK`. `POST /api/trim-last` remains as a backward-compatible alias for trimming the last image. Both refuse to trim a tour with only one image and reject trimming while a background operation is active.
 - **Dashboard Trim Flow:** The `Trim (-)` card action opens a start/end choice modal. Selecting an endpoint requires an explicit irreversible-deletion `confirm(...)` before the `/api/trim` request is sent.
 - `POST /api/rename` & `POST /api/delete`: Renames or deletes tour folders inside `tours/`.
 
 ## 6. Implemented Viewer Engine (`studio/viewer.js`)
 - **Compass-Locked Camera:** Preserves real-world compass bearing (`worldCompassBearing = (oldHeadingDeg + currentYaw) % 360`) across scene switches.
 - **Horizon Correction:** Pannellum's GPano XMP correction remains enabled by default. `?noxmp=1` disables it for visual comparison; the owner confirmed the corrected default gives the right horizon.
+- **Resolution Toggle:** The viewer uses `view_file` when available; the HUD's HD button reloads with `?hd=1` to use full-resolution masters. Tours without viewing-copy metadata display a disabled `HD (Master)` indicator; tours with copies display `HD` in viewing-copy mode and `HD ✓ (Master)` in master mode. Legacy tours continue to load their master images.
 - **Pre-Jump Zoom Motion:** Narrows `hfov` (`currentHfov - 18` over `220ms`) before `loadScene()` on forward steps.
 - **Scene-Load Guard & Recovery:** Sets `sceneLoading` before initial and subsequent `loadScene()` calls, blocks further step changes during loading, and clears the guard on `load` or `error`. Pannellum's error panel reports missing panorama files, after which navigation can continue.
 - **Snapshot Compatibility:** Converts PNG `toDataURL()` requests to JPEG quality 0.9 only for canvases inside Pannellum's render container, avoiding the slow PNG snapshot path used by scene fades.
