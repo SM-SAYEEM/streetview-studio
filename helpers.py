@@ -92,7 +92,7 @@ def date_fields(pano):
 def pano_record(pano, zoom):
     """Serialize panorama metadata for archival use."""
     zoom_index = max(0, min(zoom, len(pano.image_sizes) - 1))
-    return {
+    record = {
         "id": pano.id,
         "lat": pano.lat,
         "lon": pano.lon,
@@ -123,6 +123,15 @@ def pano_record(pano, zoom):
             for history in pano.historical
         ]
     }
+    address = getattr(pano, "address", None)
+    if address is not None:
+        try:
+            json.dumps(address, allow_nan=False)
+        except (TypeError, ValueError, OverflowError):
+            pass
+        else:
+            record["address"] = address
+    return record
 
 
 def save_depth(depth, path):

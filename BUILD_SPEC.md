@@ -208,7 +208,7 @@ Do them in this order. Commit after each card.
 - [x] **M1a** zoom default
 - [x] **R1** job manager, threaded server, cancel
 - [x] **D1** atomic writes and retries
-- [ ] **D2** save all metadata
+- [x] **D2** save all metadata
 - [ ] **D3** save depth maps
 - [ ] **D4** master image quality and disk space
 - [ ] **V2** viewing copies

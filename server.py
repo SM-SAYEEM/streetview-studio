@@ -16,7 +16,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 from streetlevel import streetview
 import jobs
 from download_one import download_one
-from helpers import TimeoutSession, write_json_atomic
+from helpers import TimeoutSession, pano_record, write_json_atomic
 
 PORT = 8080
 if getattr(sys, "frozen", False):
@@ -153,16 +153,21 @@ def increment_job_count(status, name, current=None):
         if current is not None:
             status["current"] = current
 
-def is_year_tour(tour_path, tour_data):
-    if any(isinstance(entry, dict) and entry.get("capture_year") is not None
-           for entry in tour_data):
-        return True
+def load_tour_info(tour_path):
     info_path = os.path.join(tour_path, "tour_info.json")
     if not os.path.isfile(info_path):
-        return False
+        return {}
     with open(info_path, "r", encoding="utf-8") as info_file:
         info = json.load(info_file)
-    return isinstance(info, dict) and info.get("capture_year") is not None
+    if not isinstance(info, dict):
+        raise ValueError("Tour info must be a JSON object.")
+    return info
+
+def is_year_tour(tour_info, tour_data):
+    return tour_info.get("capture_year") is not None or any(
+        isinstance(entry, dict) and entry.get("capture_year") is not None
+        for entry in tour_data
+    )
 
 def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_bearing=None, max_limit=150, skip_ids=None):
     with TimeoutSession() as session:
@@ -241,7 +246,14 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
         return
     os.makedirs(tour_path, exist_ok=True)
     tour_data = list(existing_data) if existing_data is not None else []
-    year_tour = is_year_tour(tour_path, tour_data)
+    tour_info = load_tour_info(tour_path)
+    year_tour = is_year_tour(tour_info, tour_data)
+    planned_items = {
+        item["id"]: item
+        for item in tour_info.get("plan", [])
+        if isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+    }
     start_idx = len(tour_data)
     downloaded_data = []
     update_job_status(status, total=len(pano_list), current=0)
@@ -253,11 +265,18 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
             increment_job_count(status, "unavailable", i + 1)
             continue
 
-        idx_num = start_idx + i + 1
-        used = {entry["file"] for entry in tour_data + downloaded_data}
-        while f"pano_{idx_num:03d}.jpg" in used or os.path.exists(os.path.join(tour_path, f"pano_{idx_num:03d}.jpg")):
-            idx_num += 1
-        filename = f"pano_{idx_num:03d}.jpg"
+        planned_item = planned_items.get(detail.id) if year_tour else None
+        if planned_item:
+            filename = planned_item.get("file")
+            if (not isinstance(filename, str) or os.path.basename(filename) != filename
+                    or os.path.splitext(filename)[1].lower() != ".jpg"):
+                raise ValueError(f"Year-tour plan has an invalid image filename for {detail.id}.")
+        else:
+            idx_num = start_idx + i + 1
+            used = {entry["file"] for entry in tour_data + downloaded_data}
+            while f"pano_{idx_num:03d}.jpg" in used or os.path.exists(os.path.join(tour_path, f"pano_{idx_num:03d}.jpg")):
+                idx_num += 1
+            filename = f"pano_{idx_num:03d}.jpg"
         filepath = os.path.join(tour_path, filename)
 
         update_job_status(status, message=f"Downloading {filename} ({i+1}/{len(pano_list)})...")
@@ -271,14 +290,30 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
                 continue
             raise
 
-        downloaded_data.append({
+        record = pano_record(detail, CONFIG["default_zoom_level"])
+        metadata_dir = os.path.join(tour_path, "meta")
+        os.makedirs(metadata_dir, exist_ok=True)
+        metadata_filename = os.path.splitext(filename)[0] + ".json"
+        write_json_atomic(os.path.join(metadata_dir, metadata_filename), record)
+
+        entry = {
             "id": detail.id,
             "file": filename,
             "lat": detail.lat,
             "lon": detail.lon,
             "heading": detail.heading,
-            "links": [{"id": l.pano.id, "direction": math.degrees(l.direction)} for l in detail.links]
-        })
+            "links": [{"id": link.pano.id, "direction": math.degrees(link.direction)}
+                      for link in detail.links]
+        }
+        for field in (
+            "capture_year", "capture_month", "capture_date", "capture_date_precision",
+            "pitch", "roll", "width", "height"
+        ):
+            entry[field] = record[field]
+        route_index = planned_item.get("route_index") if planned_item else None
+        if (isinstance(route_index, int) and not isinstance(route_index, bool)):
+            entry["route_index"] = route_index
+        downloaded_data.append(entry)
 
         # প্রতি ছবি নামার সাথে সাথে JSON সেভ রাখা যাতে মাঝপথে থামলেও ডেটা নষ্ট না হয়
         ordered_data = list(reversed(downloaded_data)) + tour_data if prepend else tour_data + downloaded_data
@@ -386,6 +421,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
             except OSError:
                 pass
             return self.send_json({"ok": False, "error": f"Could not delete the selected panorama: {str(e)}"}, 500)
+
+        metadata_dir = os.path.join(t_path, "meta")
+        metadata_path = os.path.join(metadata_dir, os.path.splitext(filename)[0] + ".json")
+        if not os.path.islink(metadata_dir) and os.path.isfile(metadata_path):
+            try:
+                os.remove(metadata_path)
+            except OSError as e:
+                return self.send_json({"ok": False, "error": f"Panorama was trimmed, but its metadata could not be removed: {str(e)}"}, 500)
 
         self.send_json({"ok": True, "removed": filename, "side": side, "count": len(reduced_data)})
 
