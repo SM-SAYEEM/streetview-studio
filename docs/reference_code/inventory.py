@@ -4,7 +4,7 @@ from collections import defaultdict
 from helpers import date_fields
 from match_core import match_year, meters
 
-BYTES_PER_PIXEL = 0.30   # PLACEHOLDER for JPEG quality 95 - replace with the value measured in card P0
+BYTES_PER_PIXEL = 0.2085  # Measured from a zoom-5 JPEG at quality 95 in card P0.
 
 
 def collect_candidates(route_panos):

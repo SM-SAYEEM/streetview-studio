@@ -9,6 +9,8 @@ const progressText = document.getElementById('progress-text');
 const progressPercent = document.getElementById('progress-percent');
 const progressFill = document.getElementById('progress-fill');
 const toursList = document.getElementById('tours-list');
+const scanQuality = document.getElementById('scan-quality');
+const scanQualityWarning = document.getElementById('scan-quality-warning');
 
 let bgSlides = [];
 let bgIndex = 0;
@@ -19,6 +21,13 @@ let trimmingTourCount = 0;
 let bgSlideIntervalMs = 8000;
 let statusPollTimer = null;
 let downloadWasActive = false;
+let activeDefaultZoomLevel = 5;
+
+const zoomQualityNames = {
+    3: 'Medium',
+    4: 'High',
+    5: 'Ultra'
+};
 
 window.addEventListener('DOMContentLoaded', () => {
     loadTours();
@@ -54,6 +63,7 @@ btnScan.addEventListener('click', async () => {
             alert(data.error || "Scan failed.");
         } else {
             scanSummary.innerHTML = `Found <strong>${data.count} panoramas</strong> along this route (Est. Space: <strong>${data.est_mb} MB</strong>)`;
+            updateScanQuality();
             downloadLimit.value = data.count;
             scanResult.classList.remove('hidden');
         }
@@ -388,6 +398,14 @@ function applySettingsToModal(config) {
     document.getElementById('settings-bg-interval').value = config.bg_slide_interval_ms;
     document.getElementById('settings-zen-timeout').value = config.zen_mode_timeout_ms;
     document.getElementById('settings-default-zoom').value = String(config.default_zoom_level);
+    activeDefaultZoomLevel = Number(config.default_zoom_level);
+    updateScanQuality();
+}
+
+function updateScanQuality() {
+    const zoomLevel = zoomQualityNames[activeDefaultZoomLevel] ? activeDefaultZoomLevel : 5;
+    scanQuality.textContent = `Quality: Zoom ${zoomLevel} - ${zoomQualityNames[zoomLevel]}`;
+    scanQualityWarning.classList.toggle('hidden', zoomLevel >= 5);
 }
 
 document.getElementById('btn-settings').addEventListener('click', () => {

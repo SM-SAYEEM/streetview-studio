@@ -172,7 +172,10 @@ input:focus { border-color: var(--primary); }
     gap: 12px;
 }
 
+.scan-result-details { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 240px; }
 .scan-info { font-size: 14px; color: #bfdbfe; }
+.scan-quality-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 12px; color: #dbeafe; }
+.scan-quality-warning { color: #fbbf24; }
 .download-controls { display: flex; align-items: center; gap: 10px; }
 .download-controls input { width: 85px; text-align: center; }
 

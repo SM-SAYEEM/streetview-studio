@@ -50,7 +50,15 @@
 
             <!-- স্ক্যান রেজাল্ট ও লিমিট বক্স -->
             <div id="scan-result" class="scan-box hidden">
-                <div class="scan-info" id="scan-summary"></div>
+                <div class="scan-result-details">
+                    <div class="scan-info" id="scan-summary"></div>
+                    <div class="scan-quality-info" aria-live="polite">
+                        <span id="scan-quality">Quality: Zoom 5 - Ultra</span>
+                        <span id="scan-quality-warning" class="scan-quality-warning hidden" role="note">
+                            Zoom 5 is recommended for the highest archive quality.
+                        </span>
+                    </div>
+                </div>
                 <div class="download-controls">
                     <label for="download-limit">Images to download:</label>
                     <input type="number" id="download-limit" min="1" max="500" value="50">

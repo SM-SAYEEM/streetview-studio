@@ -204,8 +204,8 @@ Do them in this order. Commit after each card.
 - [ ] **V0** check the owner's PC (no code)
 - [x] **V1** viewer smoothness fixes
 - [x] **V1.6** horizon check
-- [ ] **P0** live probe of real data (before any history code)
-- [ ] **M1a** zoom default
+- [x] **P0** live probe of real data (before any history code)
+- [x] **M1a** zoom default
 - [ ] **R1** job manager, threaded server, cancel
 - [ ] **D1** atomic writes and retries
 - [ ] **D2** save all metadata
@@ -375,6 +375,11 @@ import os; print("bytes:", os.path.getsize("probe.jpg"))
 - Current depth map: `512×256`.
 - Downloaded zoom-5 JPEG: `16384×8192`, `27,977,819` bytes; measured `BYTES_PER_PIXEL = 0.20845099538564682`.
 - The temporary `probe.jpg` was created in a temporary directory and removed after measurement.
+
+**Highway comparison probe:**
+- The suggested `23.3855, 89.9860` point had no panorama. A nearby query at `23.3855, 89.9835` (about 294 m away) found a panorama at `23.3856073, 89.9831312`: current capture `2024-05`, plus a `2022-02` capture at `23.3856110, 89.9831407`.
+- A query approximately 20 m away resolved to `23.3854686, 89.9829806`, 21.8 m from the first point. It returned current `2024-05` and historical captures from `2022-02`, `2015-08`, and `2013-11`. The `2022-02` year is present at both points, but the panorama IDs differ.
+- Current and historical captures had latitude/longitude, two links, and a `512×256` depth map. The 2024 and 2022 image tiers reached `16384×8192`; 2015 and 2013 reached `13312×6656`. No depth-fetch retry was needed.
 
 Record and act on:
 1. Which years exist, and their image widths.
