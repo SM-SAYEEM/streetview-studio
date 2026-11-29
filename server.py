@@ -16,7 +16,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 from streetlevel import streetview
 import jobs
 from download_one import download_one
-from helpers import TimeoutSession, pano_record, write_json_atomic
+from helpers import TimeoutSession, pano_record, save_depth, write_json_atomic
 
 PORT = 8080
 if getattr(sys, "frozen", False):
@@ -281,6 +281,19 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
 
         update_job_status(status, message=f"Downloading {filename} ({i+1}/{len(pano_list)})...")
         try:
+            with TimeoutSession() as session:
+                try:
+                    detail = streetview.find_panorama_by_id(
+                        detail.id, download_depth=True, session=session
+                    )
+                except Exception:
+                    detail = streetview.find_panorama_by_id(
+                        detail.id, download_depth=False, session=session
+                    )
+            if detail is None:
+                increment_job_count(status, "unavailable", i + 1)
+                continue
+
             download_result = download_one(
                 detail, filepath, CONFIG["default_zoom_level"], quality=95
             )
@@ -289,6 +302,12 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
             if year_tour:
                 continue
             raise
+
+        if detail.depth is not None:
+            depth_dir = os.path.join(tour_path, "depth")
+            os.makedirs(depth_dir, exist_ok=True)
+            depth_filename = os.path.splitext(filename)[0] + ".npz"
+            save_depth(detail.depth, os.path.join(depth_dir, depth_filename))
 
         record = pano_record(detail, CONFIG["default_zoom_level"])
         metadata_dir = os.path.join(tour_path, "meta")
@@ -422,13 +441,25 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 pass
             return self.send_json({"ok": False, "error": f"Could not delete the selected panorama: {str(e)}"}, 500)
 
-        metadata_dir = os.path.join(t_path, "meta")
-        metadata_path = os.path.join(metadata_dir, os.path.splitext(filename)[0] + ".json")
-        if not os.path.islink(metadata_dir) and os.path.isfile(metadata_path):
-            try:
-                os.remove(metadata_path)
-            except OSError as e:
-                return self.send_json({"ok": False, "error": f"Panorama was trimmed, but its metadata could not be removed: {str(e)}"}, 500)
+        sidecar_errors = []
+        sidecars = (
+            ("meta", ".json", "metadata"),
+            ("depth", ".npz", "depth map"),
+        )
+        for directory, extension, label in sidecars:
+            sidecar_dir = os.path.join(t_path, directory)
+            sidecar_path = os.path.join(
+                sidecar_dir, os.path.splitext(filename)[0] + extension
+            )
+            if not os.path.islink(sidecar_dir) and os.path.isfile(sidecar_path):
+                try:
+                    os.remove(sidecar_path)
+                except OSError as e:
+                    sidecar_errors.append(
+                        f"Panorama was trimmed, but its {label} could not be removed: {str(e)}"
+                    )
+        if sidecar_errors:
+            return self.send_json({"ok": False, "error": "; ".join(sidecar_errors)}, 500)
 
         self.send_json({"ok": True, "removed": filename, "side": side, "count": len(reduced_data)})
 
