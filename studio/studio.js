@@ -176,7 +176,7 @@ async function setupDynamicBackground(tours) {
     // শুধু যেসব ছবি ব্রাউজারে সঠিকভাবে লোড হবে, সেগুলোই স্লাইডশোতে নেবে (কালো স্ক্রিন প্রতিরোধ)
     const validUrls = [];
     rawSlides.forEach(src => {
-        const encoded = encodeURI(src);
+        const encoded = src.startsWith('/tours/') ? src : encodeURI(src);
         const img = new Image();
         img.onload = () => {
             validUrls.push(encoded);
@@ -198,36 +198,58 @@ async function setupDynamicBackground(tours) {
 
 function renderTours(tours) {
     if (tours.length === 0) {
-        toursList.innerHTML = `<p class="muted">No saved tours yet. Paste links above to create your first tour!</p>`;
+        toursList.innerHTML = '<p class="muted">No saved tours yet. Paste links above to create your first tour!</p>';
         return;
     }
-
     toursList.innerHTML = '';
+    const el = (tag, className, text) => {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+    };
+
     tours.forEach(t => {
-        const card = document.createElement('div');
-        card.className = 'tour-item';
+        const card = el('div', 'tour-item');
+        const meta = el('div', 'tour-meta');
+        meta.appendChild(el('h3', '', t.capture_year ? `${t.place_name || t.name} — ${t.capture_year}` : t.name));
 
-        const mapUrl = (t.end_lat && t.end_lon)
-            ? 'https://www.google.' + 'com/maps/@' + t.end_lat + ',' + t.end_lon + ',3a,75y,0h,90t/data=!3m6!1e1!3m4!1s!2e0!7i16384!8i8192'
-            : '#';
+        const stats = el('div', 'tour-stats');
+        [['Images', t.count], ['Size', `${t.size_mb} MB`]].forEach(([label, value]) => {
+            const item = el('span', '', `${label}: `);
+            item.appendChild(el('strong', '', String(value)));
+            stats.appendChild(item);
+        });
+        if (t.end_lat != null && t.end_lon != null) {
+            const link = el('a', '', 'View End Point on Map ↗');
+            link.href = `https://www.google.com/maps/@${Number(t.end_lat)},${Number(t.end_lon)},3a,75y,0h,90t/data=!3m6!1e1!3m4!1s!2e0!7i16384!8i8192`;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.style.color = '#60a5fa';
+            link.style.textDecoration = 'none';
+            stats.appendChild(link);
+        }
+        meta.appendChild(stats);
 
-        card.innerHTML = `
-            <div class="tour-meta">
-                <h3>${t.name}</h3>
-                <div class="tour-stats">
-                    <span>Images: <strong>${t.count}</strong></span>
-                    <span>Size: <strong>${t.size_mb} MB</strong></span>
-                    ${t.end_lat ? `<a href="${mapUrl}" target="_blank" style="color:#60a5fa; text-decoration:none;">View End Point on Map &#8599;</a>` : ''}
-                </div>
-            </div>
-            <div class="tour-actions">
-                <button class="btn primary small" onclick="openViewer('${t.name}')">Open Viewer</button>
-                <button class="btn secondary small" onclick="extendTour('${t.name}')">Extend (+)</button>
-                <button class="btn secondary small" onclick="openTrimModal('${t.name}', ${t.count})" ${t.count <= 1 ? 'disabled title="Tours must keep at least one image"' : ''}>Trim (-)</button>
-                <button class="btn secondary small" onclick="renameTour('${t.name}')">Rename</button>
-                <button class="btn danger small" onclick="deleteTour('${t.name}')">Delete</button>
-            </div>
-        `;
+        const actions = el('div', 'tour-actions');
+        const button = (label, style, onClick) => {
+            const node = el('button', `btn ${style} small`, label);
+            node.type = 'button';
+            node.addEventListener('click', onClick);
+            actions.appendChild(node);
+            return node;
+        };
+        button('Open Viewer', 'primary', () => openViewer(t.name));
+        if (!t.capture_year) button('Extend (+)', 'secondary', () => extendTour(t.name));
+        const trim = button('Trim (-)', 'secondary', () => openTrimModal(t.name, t.count));
+        if (t.count <= 1) {
+            trim.disabled = true;
+            trim.title = 'Tours must keep at least one image';
+        }
+        button('Rename', 'secondary', () => renameTour(t.name));
+        button('Delete', 'danger', () => deleteTour(t.name));
+
+        card.append(meta, actions);
         toursList.appendChild(card);
     });
 }

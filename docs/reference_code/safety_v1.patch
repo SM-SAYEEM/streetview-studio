@@ -1,0 +1,211 @@
+diff --git a/server.py b/server.py
+index cb6e288..d68a908 100644
+--- a/server.py
++++ b/server.py
+@@ -12,7 +12,7 @@ from tkinter import filedialog
+ from email import policy
+ from email.parser import BytesParser
+ from http.server import HTTPServer, SimpleHTTPRequestHandler
+-from urllib.parse import urlparse, parse_qs, quote
++from urllib.parse import urlparse, parse_qs, quote, unquote
+ from streetlevel import streetview
+ 
+ PORT = 8080
+@@ -115,9 +115,17 @@ def angle_diff(a, b):
+     return 360 - diff if diff > 180 else diff
+ 
+ def sanitize_folder_name(name):
+-    clean = re.sub(r'[\\/*?:"<>|]', "", name).strip()
++    clean = re.sub(r'[\\/*?:"<>|]', "", name).strip(". ")
+     return clean.replace(" ", "_") if clean else "Untitled_Tour"
+ 
++def safe_tour_path(name):
++    """A tour folder must be a direct child of TOURS_DIR."""
++    root = os.path.realpath(TOURS_DIR)
++    path = os.path.realpath(os.path.join(root, str(name)))
++    if os.path.dirname(path) != root:
++        raise ValueError("Invalid tour name.")
++    return path
++
+ def list_audio_files():
+     os.makedirs(AUDIO_DIR, exist_ok=True)
+     return sorted(
+@@ -165,6 +173,8 @@ def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_b
+ 
+         visited.add(current.id)
+         detail = streetview.find_panorama_by_id(current.id)
++        if detail is None:
++            break
+         results.append(detail)
+ 
+         # শেষ বিন্দুতে পৌঁছে গেলে থামা
+@@ -218,7 +228,8 @@ def background_download_worker(tour_name, pano_list, existing_data=None, prepend
+                 return
+ 
+             idx_num = start_idx + i + 1
+-            while prepend and os.path.exists(os.path.join(tour_path, f"pano_{idx_num:03d}.jpg")):
++            used = {entry["file"] for entry in tour_data + downloaded_data}
++            while f"pano_{idx_num:03d}.jpg" in used or os.path.exists(os.path.join(tour_path, f"pano_{idx_num:03d}.jpg")):
+                 idx_num += 1
+             filename = f"pano_{idx_num:03d}.jpg"
+             filepath = os.path.join(tour_path, filename)
+@@ -226,8 +237,7 @@ def background_download_worker(tour_name, pano_list, existing_data=None, prepend
+             download_status["current"] = i + 1
+             download_status["message"] = f"Downloading {filename} ({i+1}/{len(pano_list)})..."
+ 
+-            if not os.path.exists(filepath):
+-                streetview.download_panorama(detail, filepath, zoom=CONFIG["default_zoom_level"])
++            streetview.download_panorama(detail, filepath, zoom=CONFIG["default_zoom_level"])
+ 
+             downloaded_data.append({
+                 "id": detail.id,
+@@ -251,16 +261,28 @@ def background_download_worker(tour_name, pano_list, existing_data=None, prepend
+         download_status["active"] = False
+ 
+ class StudioHandler(SimpleHTTPRequestHandler):
++    def request_allowed(self):
++        port = self.server.server_address[1]
++        hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
++        if self.headers.get("Host") not in hosts:
++            return False
++        origin = self.headers.get("Origin")
++        return origin is None or origin in {f"http://{h}" for h in hosts}
++
+     def translate_path(self, path):
+         # /tours/... রিকোয়েস্ট গেলে tours ফোল্ডার থেকে সার্ভ করবে, নাহলে studio ফোল্ডার থেকে
+-        parsed = urlparse(path).path
++        parsed = unquote(urlparse(path).path)
+         if parsed.startswith("/tours/"):
+-            rel = parsed[len("/tours/"):]
+-            return os.path.join(TOURS_DIR, *rel.split("/"))
+-        rel = parsed.lstrip("/")
+-        if rel == "":
+-            rel = "index.html"
+-        return os.path.join(STUDIO_DIR, *rel.split("/"))
++            root, rel = TOURS_DIR, parsed[len("/tours/"):]
++        else:
++            root, rel = STUDIO_DIR, parsed.lstrip("/") or "index.html"
++        root = os.path.realpath(root)
++        full = os.path.realpath(os.path.join(root, *rel.split("/")))
++        try:
++            inside = os.path.commonpath([root, full]) == root
++        except ValueError:
++            inside = False
++        return full if inside else os.path.join(root, "__not_found__")
+ 
+     def send_json(self, data, code=200):
+         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+@@ -280,11 +302,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
+             return self.send_json({"ok": False, "error": 'Side must be "first" or "last".'}, 400)
+ 
+         tour_name = payload.get("name", "")
+-        t_path = os.path.abspath(os.path.join(TOURS_DIR, tour_name))
+-        tours_root = os.path.abspath(TOURS_DIR)
+         try:
+-            if os.path.commonpath([tours_root, t_path]) != tours_root:
+-                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
++            t_path = safe_tour_path(tour_name)
+         except ValueError:
+             return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+ 
+@@ -340,6 +359,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
+         self.send_json({"ok": True, "removed": filename, "side": side, "count": len(reduced_data)})
+ 
+     def do_GET(self):
++        if not self.request_allowed():
++            return self.send_error(403)
+         parsed = urlparse(self.path)
+         if parsed.path == "/api/browse-folder":
+             try:
+@@ -407,6 +428,10 @@ class StudioHandler(SimpleHTTPRequestHandler):
+         global download_status
+         parsed = urlparse(self.path)
+         length = int(self.headers.get("Content-Length", 0))
++        if not self.request_allowed():
++            return self.send_error(403)
++        if parsed.path != "/api/upload-audio" and not self.headers.get("Content-Type", "").startswith("application/json"):
++            return self.send_json({"ok": False, "error": "JSON requests only."}, 415)
+         if parsed.path == "/api/upload-audio":
+             self.upload_audio(length)
+             return
+@@ -497,6 +522,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
+             if not s_lat or not e_lat:
+                 return self.send_json({"ok": False, "error": "Invalid Start or End link."}, 400)
+ 
++            try:
++                new_tour_path = safe_tour_path(tour_name)
++            except ValueError:
++                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
++            if os.path.exists(new_tour_path):
++                return self.send_json({"ok": False, "error": "A tour with this name already exists. Choose another name."}, 409)
++
+             panos = trace_road_panos(s_lat, s_lon, e_lat, e_lon, max_limit=limit)
+             if not panos:
+                 return self.send_json({"ok": False, "error": "No Street View found at start location."}, 404)
+@@ -515,7 +547,10 @@ class StudioHandler(SimpleHTTPRequestHandler):
+             end_link = payload.get("end_link", "").strip()
+             e_lat, e_lon = extract_coords(end_link) if end_link else (None, None)
+ 
+-            t_path = os.path.join(TOURS_DIR, tour_name)
++            try:
++                t_path = safe_tour_path(tour_name)
++            except ValueError:
++                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+             json_file = os.path.join(t_path, "tour_data.json")
+             if not os.path.exists(json_file):
+                 return self.send_json({"ok": False, "error": "Tour not found."}, 404)
+@@ -561,11 +596,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
+             end_link = payload.get("end_link", "").strip()
+             e_lat, e_lon = extract_coords(end_link) if end_link else (None, None)
+ 
+-            t_path = os.path.abspath(os.path.join(TOURS_DIR, tour_name))
+-            tours_root = os.path.abspath(TOURS_DIR)
+             try:
+-                if os.path.commonpath([tours_root, t_path]) != tours_root:
+-                    return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
++                t_path = safe_tour_path(tour_name)
+             except ValueError:
+                 return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+ 
+@@ -614,8 +646,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
+         elif parsed.path == "/api/rename":
+             old_name = payload.get("old_name", "")
+             new_name = sanitize_folder_name(payload.get("new_name", ""))
+-            old_path = os.path.join(TOURS_DIR, old_name)
+-            new_path = os.path.join(TOURS_DIR, new_name)
++            if download_status["active"]:
++                return self.send_json({"ok": False, "error": "Wait for the running download to finish."}, 409)
++            try:
++                old_path, new_path = safe_tour_path(old_name), safe_tour_path(new_name)
++            except ValueError:
++                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+             if not os.path.exists(old_path) or os.path.exists(new_path):
+                 return self.send_json({"ok": False, "error": "Invalid name or destination already exists."}, 400)
+             os.rename(old_path, new_path)
+@@ -623,7 +659,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
+ 
+         elif parsed.path == "/api/delete":
+             name = payload.get("name", "")
+-            t_path = os.path.join(TOURS_DIR, name)
++            if download_status["active"]:
++                return self.send_json({"ok": False, "error": "Wait for the running download to finish."}, 409)
++            try:
++                t_path = safe_tour_path(name)
++            except ValueError:
++                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+             if os.path.exists(t_path) and os.path.isdir(t_path):
+                 shutil.rmtree(t_path)
+                 return self.send_json({"ok": True})
+diff --git a/studio/studio.js b/studio/studio.js
+index 98e98ea..668613a 100644
+--- a/studio/studio.js
++++ b/studio/studio.js
+@@ -176,7 +176,7 @@ async function setupDynamicBackground(tours) {
+     // শুধু যেসব ছবি ব্রাউজারে সঠিকভাবে লোড হবে, সেগুলোই স্লাইডশোতে নেবে (কালো স্ক্রিন প্রতিরোধ)
+     const validUrls = [];
+     rawSlides.forEach(src => {
+-        const encoded = encodeURI(src);
++        const encoded = src.startsWith('/tours/') ? src : encodeURI(src);
+         const img = new Image();
+         img.onload = () => {
+             validUrls.push(encoded);
