@@ -214,8 +214,8 @@ Do them in this order. Commit after each card.
 - [x] **V2** viewing copies
 - [x] **S5** scan stop reason
 - [x] **S6** coordinate and link validation
-- [ ] **H1** historical inventory
-- [ ] **H2** match captures to the route
+- [x] **H1** historical inventory
+- [x] **H2** match captures to the route
 - [ ] **H3** year selection screen
 - [ ] **H4** download selected years
 - [ ] **H5** protect year tours

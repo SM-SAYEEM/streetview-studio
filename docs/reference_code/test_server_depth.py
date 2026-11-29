@@ -566,5 +566,177 @@ class ScanValidation(unittest.TestCase):
         self.assertFalse(loop["report"]["destination_reached"])
 
 
+class HistoricalScan(unittest.TestCase):
+    def post(self, payload):
+        body = json.dumps(payload).encode("utf-8")
+        handler = types.SimpleNamespace(
+            path="/api/history/scan",
+            headers={"Content-Length": str(len(body)), "Content-Type": "application/json"},
+            request_allowed=lambda: True,
+            rfile=io.BytesIO(body),
+            send_json=lambda data, code=200: setattr(handler, "response", (data, code)),
+        )
+        server.StudioHandler.do_POST(handler)
+        return handler.response
+
+    def test_history_scan_job_stores_inventory_and_returns_scan_id(self):
+        current = types.SimpleNamespace(
+            id="current",
+            lat=0.0,
+            lon=0.0,
+            links=[],
+            historical=[types.SimpleNamespace(
+                id="old",
+                lat=0.0,
+                lon=0.0,
+                date="2022-03",
+                is_third_party=False,
+            )],
+            image_sizes=[types.SimpleNamespace(x=(index + 1) * 1000, y=1000) for index in range(6)],
+            date="2025-01",
+            is_third_party=False,
+        )
+        historical = types.SimpleNamespace(
+            id="old",
+            lat=0.0,
+            lon=0.0,
+            links=[],
+            historical=[],
+            image_sizes=[types.SimpleNamespace(x=(index + 1) * 1000, y=1000) for index in range(6)],
+            date="2022-03",
+            is_third_party=False,
+        )
+        original_tours_dir = server.TOURS_DIR
+        temporary_tours_dir = tempfile.mkdtemp()
+        server.TOURS_DIR = temporary_tours_dir
+        started = []
+        trace_calls = []
+        scan_id = None
+
+        def start_job(kind, name, work):
+            started.append((kind, name, work))
+            return True
+
+        def trace(start_lat, start_lon, end_lat, end_lon, max_limit, report, cancel):
+            trace_calls.append((start_lat, start_lon, end_lat, end_lon))
+            report.update(stop="reached", end_pano_found=True, destination_reached=True)
+            return [current]
+
+        try:
+            with patch.object(server.jobs, "start_job", side_effect=start_job), \
+                    patch.object(server, "trace_road_panos", side_effect=trace), \
+                    patch.object(server.streetview, "find_panorama_by_id", return_value=historical) as fetch, \
+                    patch.dict(server.CONFIG, {"default_zoom_level": 3}):
+                response, code = self.post({
+                    "name": "Test Place",
+                    "start_link": "https://maps.google.com/maps/@0,0,3z",
+                    "end_link": "https://maps.google.com/maps/@0,1,3z",
+                    "via_links": ["https://maps.google.com/maps/@0,0.5,3z"],
+                    "note": "reference note",
+                })
+                self.assertEqual((response, code), ({"ok": True}, 200))
+                self.assertEqual(started[0][:2], ("history_scan", "Test Place"))
+                status = server.jobs.idle_status()
+                started[0][2](status, types.SimpleNamespace(is_set=lambda: False))
+
+            scan_id = status["result"]["scan_id"]
+            self.assertEqual(trace_calls, [(0.0, 0.0, 0.0, 0.5), (0.0, 0.5, 0.0, 1.0)])
+            result = server.get_history_scan_result(scan_id)
+            self.assertEqual(result["name"], "Test Place")
+            self.assertEqual(result["note"], "reference note")
+            self.assertEqual(result["stop_reason"], "reached")
+            self.assertTrue(result["destination_reached"])
+            self.assertTrue(result["end_pano_found"])
+            self.assertEqual([year["year"] for year in result["years"]], [2022, 2025])
+            self.assertEqual(result["route"], [{"route_index": 0, "lat": 0.0, "lon": 0.0}])
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(os.listdir(server.TOURS_DIR), [])
+
+            get_handler = types.SimpleNamespace(
+                path=f"/api/history/result?scan_id={scan_id}",
+                request_allowed=lambda: True,
+                send_json=lambda data, code=200: setattr(get_handler, "response", (data, code)),
+            )
+            server.StudioHandler.do_GET(get_handler)
+            self.assertEqual(get_handler.response, (result, 200))
+        finally:
+            server.TOURS_DIR = original_tours_dir
+            if scan_id is not None:
+                with server.HISTORY_SCAN_LOCK:
+                    server.HISTORY_SCAN_RESULTS.pop(scan_id, None)
+            os.rmdir(temporary_tours_dir)
+
+    def test_history_result_expires_after_24_hours(self):
+        result = {"scan_id": "expired-test"}
+        with patch.object(server.time, "time", return_value=1000):
+            server.store_history_scan_result(result)
+        with patch.object(server.time, "time", return_value=1000 + server.HISTORY_SCAN_TTL_SECONDS):
+            self.assertIsNone(server.get_history_scan_result("expired-test"))
+
+    def test_scan_plainly_reports_when_no_historical_captures_exist(self):
+        current = types.SimpleNamespace(
+            id="current",
+            lat=23.0,
+            lon=90.0,
+            links=[],
+            historical=[],
+            image_sizes=[types.SimpleNamespace(x=1000, y=500)],
+            date="2025-01",
+            is_third_party=False,
+        )
+        status = server.jobs.idle_status()
+        scan_id = None
+
+        def trace(*args, report, **kwargs):
+            report.update(stop="reached", end_pano_found=True, destination_reached=True)
+            return [current]
+
+        try:
+            with patch.object(server, "trace_road_panos", side_effect=trace):
+                server.history_scan_worker(
+                    status,
+                    types.SimpleNamespace(is_set=lambda: False),
+                    "Place",
+                    "",
+                    [(23.0, 90.0), (23.1, 90.0)]
+                )
+            scan_id = status["result"]["scan_id"]
+            result = server.get_history_scan_result(scan_id)
+            self.assertEqual(result["message"], "No historical captures were found along this route.")
+            self.assertEqual([year["year"] for year in result["years"]], [2025])
+        finally:
+            if scan_id is not None:
+                with server.HISTORY_SCAN_LOCK:
+                    server.HISTORY_SCAN_RESULTS.pop(scan_id, None)
+
+
+class ScanZoomEstimate(unittest.TestCase):
+    def test_scan_estimate_uses_the_configured_tier(self):
+        sizes = [types.SimpleNamespace(x=(index + 1) * 1000, y=1000) for index in range(6)]
+        pano = types.SimpleNamespace(image_sizes=sizes)
+
+        def trace(*args, report, **kwargs):
+            report.update(stop="reached", end_pano_found=True, destination_reached=True)
+            return [pano]
+
+        expected_mb = {3: 0.8, 4: 1.0, 5: 1.2}
+        with patch.object(server, "trace_road_panos", side_effect=trace):
+            for zoom, expected in expected_mb.items():
+                with patch.dict(server.CONFIG, {"default_zoom_level": zoom}):
+                    body = json.dumps({
+                        "start_link": "https://maps.google.com/maps/@23,90,3z",
+                        "end_link": "https://maps.google.com/maps/@23,91,3z",
+                    }).encode("utf-8")
+                    handler = types.SimpleNamespace(
+                        path="/api/scan",
+                        headers={"Content-Length": str(len(body)), "Content-Type": "application/json"},
+                        request_allowed=lambda: True,
+                        rfile=io.BytesIO(body),
+                        send_json=lambda data, code=200: setattr(handler, "response", (data, code)),
+                    )
+                    server.StudioHandler.do_POST(handler)
+                    self.assertEqual(handler.response[0]["est_mb"], expected)
+
+
 if __name__ == "__main__":
     unittest.main()

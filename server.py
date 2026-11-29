@@ -6,7 +6,9 @@ import errno
 import shutil
 import sys
 import threading
+import time
 import tkinter as tk
+import uuid
 import webbrowser
 from tkinter import filedialog
 from email import policy
@@ -17,6 +19,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 from streetlevel import streetview
 import jobs
 from download_one import download_one
+import inventory
 from helpers import (
     TimeoutSession,
     extract_coords,
@@ -25,6 +28,7 @@ from helpers import (
     valid_point,
     write_json_atomic,
 )
+from match_core import meters
 from view_copy import make_view_copy
 
 PORT = 8080
@@ -43,6 +47,9 @@ BYTES_PER_PIXEL = 0.2085
 DISK_SPACE_SAFETY_FACTOR = 1.1
 MEBIBYTE = 1024 * 1024
 FOLDER_PICKER_LOCK = threading.Lock()
+HISTORY_SCAN_TTL_SECONDS = 24 * 60 * 60
+HISTORY_SCAN_RESULTS = {}
+HISTORY_SCAN_LOCK = threading.Lock()
 
 DEFAULT_CONFIG = {
     "tours_directory": "./tours",
@@ -186,13 +193,14 @@ def tour_view_copy_flags(tour_path, tour_data):
             continue
     return has_view_copies, has_large_master and not has_view_copies
 
-def estimate_panorama_bytes(pano):
+def estimate_panorama_bytes(pano, zoom=None):
     if pano is None:
         return 0
     if not pano.image_sizes:
         raise ValueError(f"Cannot estimate disk space: panorama {pano.id} has no image sizes.")
-    largest_size = pano.image_sizes[-1]
-    return largest_size.x * largest_size.y * BYTES_PER_PIXEL
+    size_index = len(pano.image_sizes) - 1 if zoom is None else max(0, min(zoom, len(pano.image_sizes) - 1))
+    size = pano.image_sizes[size_index]
+    return size.x * size.y * BYTES_PER_PIXEL
 
 def load_tour_info(tour_path):
     info_path = os.path.join(tour_path, "tour_info.json")
@@ -359,6 +367,137 @@ def trace_failure_message(report, has_destination=True, start_label="Start point
     if stop != "reached":
         return f"The destination was not reached (trace stopped: {stop or 'unknown'})."
     return None
+
+
+def trace_history_route(points, status, cancel):
+    route_panos = []
+    seen_ids = set()
+    report = {}
+    for index, (start, end) in enumerate(zip(points, points[1:])):
+        update_job_status(
+            status,
+            message=f"Tracing reference route segment {index + 1}/{len(points) - 1}..."
+        )
+        segment_report = {}
+        segment = trace_road_panos(
+            start[0], start[1], end[0], end[1],
+            max_limit=250, report=segment_report, cancel=cancel
+        )
+        for pano in segment:
+            if pano.id not in seen_ids:
+                route_panos.append(pano)
+                seen_ids.add(pano.id)
+        report = segment_report
+        if segment_report["stop"] != "reached":
+            if index < len(points) - 2:
+                report["end_pano_found"] = False
+            break
+    return route_panos, report
+
+
+def store_history_scan_result(result):
+    now = time.time()
+    with HISTORY_SCAN_LOCK:
+        expired = [
+            scan_id for scan_id, (expires_at, _) in HISTORY_SCAN_RESULTS.items()
+            if expires_at <= now
+        ]
+        for scan_id in expired:
+            del HISTORY_SCAN_RESULTS[scan_id]
+        HISTORY_SCAN_RESULTS[result["scan_id"]] = (now + HISTORY_SCAN_TTL_SECONDS, result)
+
+
+def get_history_scan_result(scan_id):
+    now = time.time()
+    with HISTORY_SCAN_LOCK:
+        cached = HISTORY_SCAN_RESULTS.get(scan_id)
+        if cached is None:
+            return None
+        expires_at, result = cached
+        if expires_at <= now:
+            del HISTORY_SCAN_RESULTS[scan_id]
+            return None
+        return result
+
+
+def history_scan_worker(status, cancel, name, note, points):
+    route_panos, report = trace_history_route(points, status, cancel)
+    if cancel.is_set():
+        return
+
+    route = [
+        {"route_index": index, "lat": pano.lat, "lon": pano.lon}
+        for index, pano in enumerate(route_panos)
+    ]
+    pool, third_party_skipped = inventory.collect_candidates(route_panos)
+    historical_ids = {
+        candidate.id
+        for pano in route_panos
+        for candidate in (getattr(pano, "historical", None) or [])
+        if not getattr(candidate, "is_third_party", False)
+    }
+
+    def progress(current, total):
+        update_job_status(
+            status,
+            current=current,
+            total=total,
+            message=f"Verifying historical panoramas ({current}/{total})..."
+        )
+
+    update_job_status(
+        status,
+        current=0,
+        total=len(pool),
+        message=f"Verifying {len(pool)} current and historical panorama candidates..."
+    )
+    with TimeoutSession() as session:
+        failures = inventory.verify_candidates(
+            pool,
+            lambda pano_id: streetview.find_panorama_by_id(pano_id, session=session),
+            cancel=cancel,
+            progress=progress
+        )
+    if cancel.is_set():
+        return
+
+    years, undated = inventory.build_years(
+        route, pool, CONFIG["default_zoom_level"], report["stop"]
+    )
+    route_length_m = sum(
+        meters(first["lat"], first["lon"], second["lat"], second["lon"])
+        for first, second in zip(route, route[1:])
+    )
+    scan_id = str(uuid.uuid4())
+    no_history_message = "No historical captures were found along this route." if not historical_ids else None
+    result = {
+        "scan_id": scan_id,
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "name": name,
+        "note": note,
+        "stop_reason": report["stop"],
+        "destination_reached": report["stop"] == "reached",
+        "end_pano_found": report["end_pano_found"],
+        "positions_total": len(route),
+        "route_length_m": round(route_length_m, 1),
+        "route": route,
+        "years": years,
+        "undated": undated,
+        "third_party_skipped": third_party_skipped,
+        "lookup_failures": failures,
+    }
+    if report.get("lookup_error"):
+        result["trace_error"] = report["lookup_error"]
+    if no_history_message:
+        result["message"] = no_history_message
+
+    store_history_scan_result(result)
+    update_job_status(
+        status,
+        result={"scan_id": scan_id},
+        message=no_history_message or "Historical inventory scan complete."
+    )
+
 
 def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
                                existing_data=None, prepend=False):
@@ -709,6 +848,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
             with jobs.JOB_LOCK:
                 config = dict(CONFIG)
             self.send_json({"ok": True, "config": config})
+        elif parsed.path == "/api/history/result":
+            scan_id = parse_qs(parsed.query).get("scan_id", [""])[0]
+            if not scan_id:
+                return self.send_json({"ok": False, "error": "A scan_id is required."}, 400)
+            result = get_history_scan_result(scan_id)
+            if result is None:
+                return self.send_json({"ok": False, "error": "Scan result not found or expired."}, 404)
+            self.send_json(result)
         elif parsed.path == "/api/tours":
             tours = []
             for name in sorted(os.listdir(TOURS_DIR)):
@@ -912,6 +1059,44 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     return self.send_json({"ok": False, "error": f"Could not delete viewing copies: {error}"}, 500)
                 self.send_json({"ok": True})
 
+        elif parsed.path == "/api/history/scan":
+            name = payload.get("name", "")
+            if not isinstance(name, str) or not name.strip():
+                return self.send_json({"ok": False, "error": "A place name is required."}, 400)
+            name = name.strip()
+            (start_lat, start_lon), error = parse_point_link(payload.get("start_link", ""), "Start")
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
+            (end_lat, end_lon), error = parse_point_link(payload.get("end_link", ""), "End")
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
+
+            via_links = payload.get("via_links", [])
+            if via_links is None:
+                via_links = []
+            if not isinstance(via_links, list):
+                return self.send_json({"ok": False, "error": "Via points must be a list of full Maps links."}, 400)
+            points = [(start_lat, start_lon)]
+            for index, link in enumerate(via_links, 1):
+                (via_lat, via_lon), error = parse_point_link(link, f"Via point {index}")
+                if error:
+                    return self.send_json({"ok": False, "error": error}, 400)
+                points.append((via_lat, via_lon))
+            points.append((end_lat, end_lon))
+
+            note = payload.get("note", "")
+            if note is None:
+                note = ""
+            if not isinstance(note, str):
+                return self.send_json({"ok": False, "error": "Note must be text."}, 400)
+
+            def work(status, cancel):
+                history_scan_worker(status, cancel, name, note, points)
+
+            if not jobs.start_job("history_scan", name, work):
+                return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
+            self.send_json({"ok": True})
+
         elif parsed.path == "/api/scan":
             (s_lat, s_lon), error = parse_point_link(payload.get("start_link", ""), "Start")
             if error:
@@ -929,7 +1114,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 )
                 code = 404 if missing_pano else 422
                 return self.send_json({"ok": False, "error": error, "report": report}, code)
-            est_mb = round(sum(estimate_panorama_bytes(pano) for pano in panos) / MEBIBYTE, 1)
+            zoom = CONFIG["default_zoom_level"]
+            est_mb = round(
+                sum(estimate_panorama_bytes(pano, zoom) for pano in panos) / MEBIBYTE,
+                1
+            )
             self.send_json({
                 "ok": True,
                 "count": len(panos),
