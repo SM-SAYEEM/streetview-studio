@@ -71,9 +71,17 @@
                 <div class="progress-header">
                     <span id="progress-text">Preparing...</span>
                     <span id="progress-percent">0%</span>
+                    <button id="btn-cancel" class="btn danger small" type="button" disabled>Cancel</button>
                 </div>
                 <div class="progress-track">
                     <div id="progress-fill" class="progress-fill"></div>
+                </div>
+                <div class="progress-counts" aria-live="polite">
+                    <span>Done: <strong id="count-done">0</strong></span>
+                    <span>Unavailable: <strong id="count-unavailable">0</strong></span>
+                    <span>Failed: <strong id="count-failed">0</strong></span>
+                    <span>Skipped: <strong id="count-skipped">0</strong></span>
+                    <span>Remaining: <strong id="count-remaining">0</strong></span>
                 </div>
             </div>
         </section>

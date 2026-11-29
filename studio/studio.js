@@ -8,6 +8,7 @@ const progressBox = document.getElementById('progress-box');
 const progressText = document.getElementById('progress-text');
 const progressPercent = document.getElementById('progress-percent');
 const progressFill = document.getElementById('progress-fill');
+const btnCancel = document.getElementById('btn-cancel');
 const toursList = document.getElementById('tours-list');
 const scanQuality = document.getElementById('scan-quality');
 const scanQualityWarning = document.getElementById('scan-quality-warning');
@@ -106,7 +107,47 @@ btnDownload.addEventListener('click', async () => {
 function startProgressPolling() {
     progressBox.classList.remove('hidden');
     downloadWasActive = true;
+    btnCancel.disabled = false;
     refreshServerStatus();
+}
+
+btnCancel.addEventListener('click', async () => {
+    btnCancel.disabled = true;
+    try {
+        const res = await fetch('/api/cancel', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            btnCancel.disabled = false;
+            alert(data.error || "Could not cancel the running job.");
+            return;
+        }
+        progressText.innerText = data.message;
+    } catch (err) {
+        btnCancel.disabled = false;
+        alert("Server error while cancelling the job.");
+    }
+});
+
+function updateProgressCounts(counts, total) {
+    const count = (name) => {
+        const value = Number(counts && counts[name]);
+        return Number.isFinite(value) ? value : 0;
+    };
+    const done = count('done');
+    const unavailable = count('unavailable');
+    const failed = count('failed');
+    const skipped = count('skipped');
+    const remaining = Math.max(0, Number(total || 0) - done - unavailable - failed - skipped);
+
+    document.getElementById('count-done').innerText = done;
+    document.getElementById('count-unavailable').innerText = unavailable;
+    document.getElementById('count-failed').innerText = failed;
+    document.getElementById('count-skipped').innerText = skipped;
+    document.getElementById('count-remaining').innerText = remaining;
 }
 
 function setEngineStatus(state) {
@@ -130,6 +171,7 @@ async function refreshServerStatus() {
         if (!res.ok) throw new Error(`Status request failed: ${res.status}`);
         const st = await res.json();
         setEngineStatus(st.active ? 'downloading' : 'ready');
+        updateProgressCounts(st.counts, st.total);
 
         if (st.active) {
             downloadWasActive = true;
@@ -138,10 +180,18 @@ async function refreshServerStatus() {
             progressText.innerText = st.message;
             progressPercent.innerText = pct + "%";
             progressFill.style.width = pct + "%";
+            btnDownload.disabled = true;
+            btnCancel.disabled = Boolean(st.cancel_requested);
         } else {
             btnDownload.disabled = false;
+            btnCancel.disabled = true;
             if (downloadWasActive) {
                 downloadWasActive = false;
+                progressBox.classList.remove('hidden');
+                const pct = st.total > 0 ? Math.round((st.current / st.total) * 100) : 0;
+                progressText.innerText = st.error ? `Failed: ${st.error}` : st.message;
+                progressPercent.innerText = pct + "%";
+                progressFill.style.width = pct + "%";
                 loadTours();
             }
         }

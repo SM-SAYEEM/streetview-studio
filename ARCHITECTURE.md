@@ -6,7 +6,7 @@
 ---
 
 ## 1. System Overview
-**StreetView Studio** is an offline-first, portable desktop web application built with Python's standard library (`http.server`), `streetlevel`, and `Pannellum v2.5.6`. It archives historical Google Street View 360° equirectangular panoramas (`zoom=5`, ~13K resolution) along road paths and renders them in a zero-internet, browser-based virtual driving viewer.
+**StreetView Studio** is an offline-first, portable desktop web application built with Python's standard library (`ThreadingHTTPServer`), `streetlevel`, and `Pannellum v2.5.6`. It archives historical Google Street View 360° equirectangular panoramas (`zoom=5`, ~13K resolution) along road paths and renders them in a zero-internet, browser-based virtual driving viewer.
 
 ## 2. Directory Structure & File Responsibilities
 ```text
@@ -14,6 +14,7 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 ├── Launch_Studio.bat               # Windows 1-click launcher (requests browser launch, runs server.py)
 ├── build_exe.bat                   # Builds a one-file Windows executable with PyInstaller
 ├── server.py                       # Local HTTP server, REST API & background panorama scraper
+├── jobs.py                         # Single-job manager, shared status, lock and cancellation event
 ├── ARCHITECTURE.md                 # Current implemented system blueprint (this file)
 ├── ROADMAP.md                      # Future feature backlog & task checklist for Builder AI
 ├── README.md                       # Public GitHub documentation & setup guide
@@ -56,14 +57,17 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 - `GET /api/audio`: Case-insensitively lists regular `.mp3`, `.ogg`, and `.wav` files in `studio/audio/` and returns the selected file URL. `POST /api/upload-audio`, `/api/select-audio`, and `/api/delete-audio` support bounded audio uploads, playback selection, and confirmed dashboard removal; upload responses include the refreshed file list.
 - `GET /api/config` creates a missing configuration with the default panorama quality set to Zoom 5; an existing `config.json` value is retained, including a saved Zoom 3 or 4.
 - **Tour request safety:** API requests validate the local `Host` and `Origin`; POST bodies require JSON except multipart audio uploads. Tour operations resolve names to direct children of the configured tours directory, and decoded static paths are containment-checked before serving.
+- **Job manager:** `POST /api/download`, `/api/extend`, and `/api/prepend` reserve one background job with `jobs.start_job(kind, tour_name, work)`. Each job resolves its tour folder once and reads `tour_data.json` inside the worker. A concurrent job receives 409.
+- **Threaded requests and folder safety:** `ThreadingHTTPServer` keeps status and UI requests responsive during route tracing/downloads. `jobs.JOB_LOCK` serializes job starts with trim, rename, delete, and Tours Directory changes; the native folder picker has its own lock.
 - `POST /api/scan`: Extracts `@lat,lon` from Start & End Google Maps URLs, traverses `pano.links` using weighted target+momentum bearing (`score = diff_target*0.6 + diff_momentum*0.4`), ensures the final destination panorama is included, and estimates disk size from config quality (`Zoom 5: 13.5 MB`, `Zoom 4: 4.5 MB`, `Zoom 3: 1.2 MB` per image).
 - **Scan quality guidance:** The scan result displays the active configured quality and recommends Zoom 5 when the saved setting is below 5. P0 measured `0.2085 bytes/pixel` for the quality-95 archive-size estimate in `docs/reference_code/inventory.py`; the probe confirmed historical captures from 2022, 2015, and 2013 at a nearby highway point.
-- `POST /api/download`: Returns 409 if the destination tour already exists; otherwise downloads panoramas using `config.json`'s `default_zoom_level` in a daemon thread and flushes `tour_data.json` incrementally after each image.
-- `GET /api/status`: Exposes live background worker progress (`active`, `current`, `total`, `message`).
+- `POST /api/download`: The background job refuses an existing destination tour, then downloads panoramas using `config.json`'s `default_zoom_level` and flushes `tour_data.json` incrementally after each image.
+- `GET /api/status`: Returns the live `jobs.job_status` snapshot (`active`, job kind/name, progress, error, and `done`/`unavailable`/`failed`/`skipped` counts).
+- `POST /api/cancel`: Sets the shared cancellation event. Workers check it between images; completed images remain in the tour.
 - `POST /api/extend`: Appends panoramas forward from the last entry in `tour_data.json` using a numeric limit and an optional `end_link` for junction steering. Each image filename is checked against both existing metadata and files on disk.
 - `POST /api/prepend`: Traces backward from the first tour panorama using reverse route bearing and an optional target link, downloads new panoramas with non-conflicting filenames after existing indices, and prepends metadata in travel order without renaming existing files.
-- **Dashboard Engine Status:** Polls `GET /api/status`; displays green `Engine Ready`, orange `Downloading...` during background work, and red `Server Offline` when the status endpoint is unreachable.
-- `POST /api/trim`: Removes a `first` or `last` panorama entry and its on-disk image from a tour. `POST /api/trim-last` remains as a backward-compatible alias for trimming the last image. Both refuse to trim a tour with only one image and reject trimming while a background operation is active.
+- **Dashboard Job Status:** Polls `GET /api/status`; displays green `Engine Ready`, orange `Downloading...` during background work, and red `Server Offline` when the status endpoint is unreachable. The progress panel has a Cancel button, shows done/unavailable/failed/skipped/remaining counts, and keeps the final success, cancellation, or error visible after the job ends.
+- `POST /api/trim`: Removes a `first` or `last` panorama entry and its on-disk image from a tour under `jobs.JOB_LOCK`. `POST /api/trim-last` remains as a backward-compatible alias for trimming the last image. Both refuse to trim a tour with only one image and reject trimming while a background operation is active.
 - **Dashboard Trim Flow:** The `Trim (-)` card action opens a start/end choice modal. Selecting an endpoint requires an explicit irreversible-deletion `confirm(...)` before the `/api/trim` request is sent.
 - `POST /api/rename` & `POST /api/delete`: Renames or deletes tour folders inside `tours/`.
 

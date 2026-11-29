@@ -206,7 +206,7 @@ Do them in this order. Commit after each card.
 - [x] **V1.6** horizon check
 - [x] **P0** live probe of real data (before any history code)
 - [x] **M1a** zoom default
-- [ ] **R1** job manager, threaded server, cancel
+- [x] **R1** job manager, threaded server, cancel
 - [ ] **D1** atomic writes and retries
 - [ ] **D2** save all metadata
 - [ ] **D3** save depth maps

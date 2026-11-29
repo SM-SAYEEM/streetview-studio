@@ -11,9 +11,10 @@ import webbrowser
 from tkinter import filedialog
 from email import policy
 from email.parser import BytesParser
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from streetlevel import streetview
+import jobs
 
 PORT = 8080
 if getattr(sys, "frozen", False):
@@ -27,6 +28,7 @@ AUDIO_DIR = os.path.join(STUDIO_DIR, "audio")
 AUDIO_SELECTION_FILE = os.path.join(AUDIO_DIR, ".selected-audio")
 AUDIO_EXTENSIONS = (".mp3", ".ogg", ".wav")
 MAX_AUDIO_UPLOAD_BYTES = 100 * 1024 * 1024
+FOLDER_PICKER_LOCK = threading.Lock()
 
 DEFAULT_CONFIG = {
     "tours_directory": "./tours",
@@ -75,16 +77,6 @@ TOURS_DIR = resolve_tours_directory(CONFIG["tours_directory"])
 
 os.makedirs(STUDIO_DIR, exist_ok=True)
 os.makedirs(TOURS_DIR, exist_ok=True)
-
-# ব্যাকগ্রাউন্ড ডাউনলোড স্ট্যাটাস ট্র্যাকার
-download_status = {
-    "active": False,
-    "tour_name": "",
-    "current": 0,
-    "total": 0,
-    "message": "Idle",
-    "error": None
-}
 
 def extract_coords(url_or_text):
     """গুগল ম্যাপস URL বা টেক্সট থেকে @lat,lon বের করা"""
@@ -149,6 +141,16 @@ def save_selected_audio(filename):
     with open(AUDIO_SELECTION_FILE, "w", encoding="utf-8") as selection_file:
         selection_file.write(filename or "")
 
+def update_job_status(status, **updates):
+    with jobs.JOB_LOCK:
+        status.update(updates)
+
+def increment_job_count(status, name, current=None):
+    with jobs.JOB_LOCK:
+        status["counts"][name] += 1
+        if current is not None:
+            status["current"] = current
+
 def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_bearing=None, max_limit=150, skip_ids=None):
     """রাস্তার গ্রাফ ধরে স্টার্ট থেকে এন্ড পয়েন্ট পর্যন্ত প্যানোরামা লিস্ট তৈরি"""
     if skip_ids is None:
@@ -212,33 +214,33 @@ def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_b
 
     return results
 
-def background_download_worker(tour_name, pano_list, existing_data=None, prepend=False):
-    global download_status
-    tour_path = os.path.join(TOURS_DIR, tour_name)
+def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
+                               existing_data=None, prepend=False):
+    if cancel.is_set():
+        return
     os.makedirs(tour_path, exist_ok=True)
-
-    tour_data = list(existing_data) if existing_data else []
+    tour_data = list(existing_data) if existing_data is not None else []
     start_idx = len(tour_data)
     downloaded_data = []
+    update_job_status(status, total=len(pano_list), current=0)
 
-    try:
-        for i, detail in enumerate(pano_list):
-            if not download_status["active"]:
-                download_status["message"] = "Cancelled by user."
-                return
+    for i, detail in enumerate(pano_list):
+        if cancel.is_set():
+            break
+        if detail is None:
+            increment_job_count(status, "unavailable", i + 1)
+            continue
 
-            idx_num = start_idx + i + 1
-            used = {entry["file"] for entry in tour_data + downloaded_data}
-            while f"pano_{idx_num:03d}.jpg" in used or os.path.exists(os.path.join(tour_path, f"pano_{idx_num:03d}.jpg")):
-                idx_num += 1
-            filename = f"pano_{idx_num:03d}.jpg"
-            filepath = os.path.join(tour_path, filename)
+        idx_num = start_idx + i + 1
+        used = {entry["file"] for entry in tour_data + downloaded_data}
+        while f"pano_{idx_num:03d}.jpg" in used or os.path.exists(os.path.join(tour_path, f"pano_{idx_num:03d}.jpg")):
+            idx_num += 1
+        filename = f"pano_{idx_num:03d}.jpg"
+        filepath = os.path.join(tour_path, filename)
 
-            download_status["current"] = i + 1
-            download_status["message"] = f"Downloading {filename} ({i+1}/{len(pano_list)})..."
-
+        update_job_status(status, message=f"Downloading {filename} ({i+1}/{len(pano_list)})...")
+        try:
             streetview.download_panorama(detail, filepath, zoom=CONFIG["default_zoom_level"])
-
             downloaded_data.append({
                 "id": detail.id,
                 "file": filename,
@@ -252,13 +254,18 @@ def background_download_worker(tour_name, pano_list, existing_data=None, prepend
             with open(os.path.join(tour_path, "tour_data.json"), "w", encoding="utf-8") as f:
                 ordered_data = list(reversed(downloaded_data)) + tour_data if prepend else tour_data + downloaded_data
                 json.dump(ordered_data, f, indent=2)
+        except Exception:
+            increment_job_count(status, "failed", i + 1)
+            raise
 
-        download_status["message"] = f"Completed! {len(pano_list)} panoramas saved."
-    except Exception as e:
-        download_status["error"] = str(e)
-        download_status["message"] = f"Error: {str(e)}"
-    finally:
-        download_status["active"] = False
+        increment_job_count(status, "done", i + 1)
+
+    if cancel.is_set():
+        update_job_status(status, message="Cancellation requested. Completed images were kept.")
+    else:
+        with jobs.JOB_LOCK:
+            status["message"] = f"Completed! {status['counts']['done']} panoramas saved."
+            status["finished_tours"].append(tour_name)
 
 class StudioHandler(SimpleHTTPRequestHandler):
     def request_allowed(self):
@@ -296,8 +303,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         pass
 
     def trim_tour(self, payload, side):
-        if download_status["active"]:
-            return self.send_json({"ok": False, "error": "A download or processing operation is currently running."}, 409)
+        with jobs.JOB_LOCK:
+            if jobs.job_status["active"]:
+                return self.send_json({"ok": False, "error": "A download or processing operation is currently running."}, 409)
+            return self._trim_tour_locked(payload, side)
+
+    def _trim_tour_locked(self, payload, side):
         if side not in ("first", "last"):
             return self.send_json({"ok": False, "error": 'Side must be "first" or "last".'}, 400)
 
@@ -364,15 +375,18 @@ class StudioHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/api/browse-folder":
             try:
-                root = tk.Tk()
-                root.withdraw()
-                root.attributes("-topmost", True)
-                selected = filedialog.askdirectory(
-                    parent=root,
-                    title="Select Tours Directory",
-                    initialdir=TOURS_DIR
-                )
-                root.destroy()
+                with FOLDER_PICKER_LOCK:
+                    root = tk.Tk()
+                    try:
+                        root.withdraw()
+                        root.attributes("-topmost", True)
+                        selected = filedialog.askdirectory(
+                            parent=root,
+                            title="Select Tours Directory",
+                            initialdir=TOURS_DIR
+                        )
+                    finally:
+                        root.destroy()
                 if selected:
                     self.send_json({"ok": True, "path": selected})
                 else:
@@ -380,7 +394,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 self.send_json({"ok": False, "error": f"Folder picker unavailable: {str(e)}"}, 500)
         elif parsed.path == "/api/config":
-            self.send_json({"ok": True, "config": CONFIG})
+            with jobs.JOB_LOCK:
+                config = dict(CONFIG)
+            self.send_json({"ok": True, "config": config})
         elif parsed.path == "/api/tours":
             tours = []
             for name in sorted(os.listdir(TOURS_DIR)):
@@ -404,7 +420,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                         pass
             self.send_json({"tours": tours})
         elif parsed.path == "/api/status":
-            self.send_json(download_status)
+            with jobs.JOB_LOCK:
+                status = dict(jobs.job_status)
+                status["counts"] = dict(jobs.job_status["counts"])
+                status["finished_tours"] = list(jobs.job_status["finished_tours"])
+            self.send_json(status)
         elif parsed.path == "/api/backgrounds":
             bg_dir = os.path.join(STUDIO_DIR, "backgrounds")
             os.makedirs(bg_dir, exist_ok=True)
@@ -425,7 +445,6 @@ class StudioHandler(SimpleHTTPRequestHandler):
             super().do_GET()
 
     def do_POST(self):
-        global download_status
         parsed = urlparse(self.path)
         length = int(self.headers.get("Content-Length", 0))
         if not self.request_allowed():
@@ -437,7 +456,15 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return
         payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
 
-        if parsed.path == "/api/select-audio":
+        if parsed.path == "/api/cancel":
+            with jobs.JOB_LOCK:
+                if not jobs.job_status["active"]:
+                    return self.send_json({"ok": False, "error": "No background job is running."}, 409)
+                jobs.CANCEL.set()
+                jobs.job_status["cancel_requested"] = True
+            self.send_json({"ok": True, "message": "Cancellation requested."})
+
+        elif parsed.path == "/api/select-audio":
             filename = payload.get("filename", "")
             files = list_audio_files()
             if not isinstance(filename, str) or filename not in files:
@@ -463,44 +490,45 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.send_json({"ok": True, "files": remaining_files, "selected": selected})
 
         elif parsed.path == "/api/config":
-            if download_status["active"]:
-                return self.send_json({"ok": False, "error": "A download is already running. Settings can be changed after it finishes."}, 409)
+            with jobs.JOB_LOCK:
+                if jobs.job_status["active"]:
+                    return self.send_json({"ok": False, "error": "A background job is running. Settings can be changed after it finishes."}, 409)
 
-            tours_directory = str(payload.get("tours_directory", CONFIG["tours_directory"])).strip()
-            if not tours_directory:
-                return self.send_json({"ok": False, "error": "Tours directory cannot be empty."}, 400)
-            try:
-                bg_interval = max(1000, int(payload.get("bg_slide_interval_ms", CONFIG["bg_slide_interval_ms"])))
-                zen_timeout = max(500, int(payload.get("zen_mode_timeout_ms", CONFIG["zen_mode_timeout_ms"])))
-                zoom_level = int(payload.get("default_zoom_level", CONFIG["default_zoom_level"]))
-            except (TypeError, ValueError):
-                return self.send_json({"ok": False, "error": "Numeric settings contain invalid values."}, 400)
-            if zoom_level not in (3, 4, 5):
-                return self.send_json({"ok": False, "error": "Default zoom level must be 3, 4, or 5."}, 400)
+                tours_directory = str(payload.get("tours_directory", CONFIG["tours_directory"])).strip()
+                if not tours_directory:
+                    return self.send_json({"ok": False, "error": "Tours directory cannot be empty."}, 400)
+                try:
+                    bg_interval = max(1000, int(payload.get("bg_slide_interval_ms", CONFIG["bg_slide_interval_ms"])))
+                    zen_timeout = max(500, int(payload.get("zen_mode_timeout_ms", CONFIG["zen_mode_timeout_ms"])))
+                    zoom_level = int(payload.get("default_zoom_level", CONFIG["default_zoom_level"]))
+                except (TypeError, ValueError):
+                    return self.send_json({"ok": False, "error": "Numeric settings contain invalid values."}, 400)
+                if zoom_level not in (3, 4, 5):
+                    return self.send_json({"ok": False, "error": "Default zoom level must be 3, 4, or 5."}, 400)
 
-            next_config = {
-                "tours_directory": tours_directory,
-                "bg_slide_interval_ms": bg_interval,
-                "zen_mode_timeout_ms": zen_timeout,
-                "default_zoom_level": zoom_level
-            }
-            try:
-                temp_config = CONFIG_FILE + ".tmp"
-                with open(temp_config, "w", encoding="utf-8") as f:
-                    json.dump(next_config, f, indent=2)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(temp_config, CONFIG_FILE)
-            except OSError as e:
-                if os.path.exists(CONFIG_FILE + ".tmp"):
-                    os.remove(CONFIG_FILE + ".tmp")
-                return self.send_json({"ok": False, "error": f"Could not save config.json: {str(e)}"}, 500)
+                next_config = {
+                    "tours_directory": tours_directory,
+                    "bg_slide_interval_ms": bg_interval,
+                    "zen_mode_timeout_ms": zen_timeout,
+                    "default_zoom_level": zoom_level
+                }
+                try:
+                    temp_config = CONFIG_FILE + ".tmp"
+                    with open(temp_config, "w", encoding="utf-8") as f:
+                        json.dump(next_config, f, indent=2)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(temp_config, CONFIG_FILE)
+                except OSError as e:
+                    if os.path.exists(CONFIG_FILE + ".tmp"):
+                        os.remove(CONFIG_FILE + ".tmp")
+                    return self.send_json({"ok": False, "error": f"Could not save config.json: {str(e)}"}, 500)
 
-            CONFIG.clear()
-            CONFIG.update(next_config)
-            globals()["TOURS_DIR"] = resolve_tours_directory(CONFIG["tours_directory"])
-            os.makedirs(TOURS_DIR, exist_ok=True)
-            self.send_json({"ok": True, "config": CONFIG})
+                CONFIG.clear()
+                CONFIG.update(next_config)
+                globals()["TOURS_DIR"] = resolve_tours_directory(CONFIG["tours_directory"])
+                os.makedirs(TOURS_DIR, exist_ok=True)
+                self.send_json({"ok": True, "config": CONFIG})
 
         elif parsed.path == "/api/scan":
             s_lat, s_lon = extract_coords(payload.get("start_link", ""))
@@ -513,79 +541,33 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.send_json({"ok": True, "count": len(panos), "est_mb": est_mb})
 
         elif parsed.path == "/api/download":
-            if download_status["active"]:
-                return self.send_json({"ok": False, "error": "A download is already running."}, 400)
             tour_name = sanitize_folder_name(payload.get("name", ""))
             s_lat, s_lon = extract_coords(payload.get("start_link", ""))
             e_lat, e_lon = extract_coords(payload.get("end_link", ""))
-            limit = int(payload.get("limit", 50))
+            try:
+                limit = int(payload.get("limit", 50))
+            except (TypeError, ValueError):
+                return self.send_json({"ok": False, "error": "Image count must be a positive number."}, 400)
             if not s_lat or not e_lat:
                 return self.send_json({"ok": False, "error": "Invalid Start or End link."}, 400)
+            if limit < 1:
+                return self.send_json({"ok": False, "error": "Image count must be a positive number."}, 400)
 
-            try:
-                new_tour_path = safe_tour_path(tour_name)
-            except ValueError:
-                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
-            if os.path.exists(new_tour_path):
-                return self.send_json({"ok": False, "error": "A tour with this name already exists. Choose another name."}, 409)
+            def work(status, cancel):
+                tour_path = safe_tour_path(tour_name)
+                if os.path.exists(tour_path):
+                    raise FileExistsError("A tour with this name already exists. Choose another name.")
+                update_job_status(status, message="Tracing road...")
+                panos = trace_road_panos(s_lat, s_lon, e_lat, e_lon, max_limit=limit)
+                if not panos:
+                    raise RuntimeError("No Street View found at start location.")
+                background_download_worker(status, cancel, tour_name, tour_path, panos)
 
-            panos = trace_road_panos(s_lat, s_lon, e_lat, e_lon, max_limit=limit)
-            if not panos:
-                return self.send_json({"ok": False, "error": "No Street View found at start location."}, 404)
-
-            download_status = {"active": True, "tour_name": tour_name, "current": 0, "total": len(panos), "message": "Starting...", "error": None}
-            t = threading.Thread(target=background_download_worker, args=(tour_name, panos))
-            t.daemon = True
-            t.start()
-            self.send_json({"ok": True, "total": len(panos)})
+            if not jobs.start_job("download", tour_name, work):
+                return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
+            self.send_json({"ok": True})
 
         elif parsed.path == "/api/extend":
-            if download_status["active"]:
-                return self.send_json({"ok": False, "error": "A download is already running."}, 400)
-            tour_name = payload.get("name", "")
-            extra_count = int(payload.get("extra", 20))
-            end_link = payload.get("end_link", "").strip()
-            e_lat, e_lon = extract_coords(end_link) if end_link else (None, None)
-
-            try:
-                t_path = safe_tour_path(tour_name)
-            except ValueError:
-                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
-            json_file = os.path.join(t_path, "tour_data.json")
-            if not os.path.exists(json_file):
-                return self.send_json({"ok": False, "error": "Tour not found."}, 404)
-
-            with open(json_file, "r", encoding="utf-8") as f:
-                existing_data = json.load(f)
-
-            last = existing_data[-1]
-            prev = existing_data[-2] if len(existing_data) >= 2 else last
-            last_bearing = get_bearing(prev["lat"], prev["lon"], last["lat"], last["lon"]) if len(existing_data) >= 2 else math.degrees(last["heading"])
-            skip_ids = {item["id"] for item in existing_data}
-
-            # অপশনাল এন্ড-লিংক দেওয়া থাকলে সেই দিক অনুসরণ করবে এবং ওখানে পৌঁছালে থামবে
-            panos = trace_road_panos(
-                last["lat"], last["lon"],
-                end_lat=e_lat, end_lon=e_lon,
-                initial_bearing=last_bearing,
-                max_limit=extra_count + 1,
-                skip_ids=set()
-            )
-            new_panos = [p for p in panos if p.id not in skip_ids][:extra_count]
-
-            if not new_panos:
-                return self.send_json({"ok": False, "error": "No further panoramas found ahead."}, 404)
-
-            download_status = {"active": True, "tour_name": tour_name, "current": 0, "total": len(new_panos), "message": "Extending...", "error": None}
-            t = threading.Thread(target=background_download_worker, args=(tour_name, new_panos, existing_data))
-            t.daemon = True
-            t.start()
-            self.send_json({"ok": True, "total": len(new_panos)})
-
-        elif parsed.path == "/api/prepend":
-            if download_status["active"]:
-                return self.send_json({"ok": False, "error": "A download is already running."}, 400)
-
             tour_name = payload.get("name", "")
             try:
                 extra_count = int(payload.get("extra", 20))
@@ -596,48 +578,82 @@ class StudioHandler(SimpleHTTPRequestHandler):
             end_link = payload.get("end_link", "").strip()
             e_lat, e_lon = extract_coords(end_link) if end_link else (None, None)
 
-            try:
-                t_path = safe_tour_path(tour_name)
-            except ValueError:
-                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
-
-            json_file = os.path.join(t_path, "tour_data.json")
-            if not os.path.isdir(t_path) or not os.path.isfile(json_file):
-                return self.send_json({"ok": False, "error": "Tour not found."}, 404)
-
-            try:
+            def work(status, cancel):
+                tour_path = safe_tour_path(tour_name)
+                json_file = os.path.join(tour_path, "tour_data.json")
+                if not os.path.isfile(json_file):
+                    raise FileNotFoundError("Tour not found.")
                 with open(json_file, "r", encoding="utf-8") as f:
                     existing_data = json.load(f)
-            except (json.JSONDecodeError, OSError) as e:
-                return self.send_json({"ok": False, "error": f"Could not read tour data: {str(e)}"}, 500)
-            if not isinstance(existing_data, list) or not existing_data:
-                return self.send_json({"ok": False, "error": "Tour has no starting panorama."}, 400)
+                if not isinstance(existing_data, list) or not existing_data:
+                    raise ValueError("Tour has no panoramas to extend.")
 
-            first = existing_data[0]
-            if not isinstance(first, dict) or "lat" not in first or "lon" not in first:
-                return self.send_json({"ok": False, "error": "Tour has invalid starting panorama coordinates."}, 500)
+                last = existing_data[-1]
+                prev = existing_data[-2] if len(existing_data) >= 2 else last
+                last_bearing = get_bearing(prev["lat"], prev["lon"], last["lat"], last["lon"]) if len(existing_data) >= 2 else math.degrees(last["heading"])
+                skip_ids = {item["id"] for item in existing_data}
+                update_job_status(status, message="Tracing route ahead...")
+                panos = trace_road_panos(
+                    last["lat"], last["lon"],
+                    end_lat=e_lat, end_lon=e_lon,
+                    initial_bearing=last_bearing,
+                    max_limit=extra_count + 1,
+                    skip_ids=set()
+                )
+                new_panos = [p for p in panos if p.id not in skip_ids][:extra_count]
+                if not new_panos:
+                    raise RuntimeError("No further panoramas found ahead.")
+                background_download_worker(status, cancel, tour_name, tour_path, new_panos, existing_data)
 
-            if len(existing_data) >= 2:
-                forward_bearing = get_bearing(first["lat"], first["lon"], existing_data[1]["lat"], existing_data[1]["lon"])
-            else:
-                forward_bearing = math.degrees(first.get("heading", 0))
-            backward_bearing = (forward_bearing + 180) % 360
-            existing_ids = {item.get("id") for item in existing_data if isinstance(item, dict)}
-            panos = trace_road_panos(
-                first["lat"], first["lon"],
-                end_lat=e_lat, end_lon=e_lon,
-                initial_bearing=backward_bearing,
-                max_limit=extra_count + 1
-            )
-            new_panos = [p for p in panos if p.id not in existing_ids][:extra_count]
-            if not new_panos:
-                return self.send_json({"ok": False, "error": "No further panoramas found behind the tour start."}, 404)
+            if not jobs.start_job("extend", tour_name, work):
+                return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
+            self.send_json({"ok": True})
 
-            download_status = {"active": True, "tour_name": tour_name, "current": 0, "total": len(new_panos), "message": "Prepending...", "error": None}
-            t = threading.Thread(target=background_download_worker, args=(tour_name, new_panos, existing_data, True))
-            t.daemon = True
-            t.start()
-            self.send_json({"ok": True, "total": len(new_panos)})
+        elif parsed.path == "/api/prepend":
+            tour_name = payload.get("name", "")
+            try:
+                extra_count = int(payload.get("extra", 20))
+            except (TypeError, ValueError):
+                return self.send_json({"ok": False, "error": "Image count must be a positive number."}, 400)
+            if extra_count < 1:
+                return self.send_json({"ok": False, "error": "Image count must be a positive number."}, 400)
+            end_link = payload.get("end_link", "").strip()
+            e_lat, e_lon = extract_coords(end_link) if end_link else (None, None)
+
+            def work(status, cancel):
+                tour_path = safe_tour_path(tour_name)
+                json_file = os.path.join(tour_path, "tour_data.json")
+                if not os.path.isdir(tour_path) or not os.path.isfile(json_file):
+                    raise FileNotFoundError("Tour not found.")
+                with open(json_file, "r", encoding="utf-8") as f:
+                    existing_data = json.load(f)
+                if not isinstance(existing_data, list) or not existing_data:
+                    raise ValueError("Tour has no starting panorama.")
+
+                first = existing_data[0]
+                if not isinstance(first, dict) or "lat" not in first or "lon" not in first:
+                    raise ValueError("Tour has invalid starting panorama coordinates.")
+                if len(existing_data) >= 2:
+                    forward_bearing = get_bearing(first["lat"], first["lon"], existing_data[1]["lat"], existing_data[1]["lon"])
+                else:
+                    forward_bearing = math.degrees(first.get("heading", 0))
+                backward_bearing = (forward_bearing + 180) % 360
+                existing_ids = {item.get("id") for item in existing_data if isinstance(item, dict)}
+                update_job_status(status, message="Tracing route behind...")
+                panos = trace_road_panos(
+                    first["lat"], first["lon"],
+                    end_lat=e_lat, end_lon=e_lon,
+                    initial_bearing=backward_bearing,
+                    max_limit=extra_count + 1
+                )
+                new_panos = [p for p in panos if p.id not in existing_ids][:extra_count]
+                if not new_panos:
+                    raise RuntimeError("No further panoramas found behind the tour start.")
+                background_download_worker(status, cancel, tour_name, tour_path, new_panos, existing_data, True)
+
+            if not jobs.start_job("prepend", tour_name, work):
+                return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
+            self.send_json({"ok": True})
 
         elif parsed.path in ("/api/trim", "/api/trim-last"):
             side = payload.get("side", "last") if parsed.path == "/api/trim" else "last"
@@ -646,29 +662,31 @@ class StudioHandler(SimpleHTTPRequestHandler):
         elif parsed.path == "/api/rename":
             old_name = payload.get("old_name", "")
             new_name = sanitize_folder_name(payload.get("new_name", ""))
-            if download_status["active"]:
-                return self.send_json({"ok": False, "error": "Wait for the running download to finish."}, 409)
-            try:
-                old_path, new_path = safe_tour_path(old_name), safe_tour_path(new_name)
-            except ValueError:
-                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
-            if not os.path.exists(old_path) or os.path.exists(new_path):
-                return self.send_json({"ok": False, "error": "Invalid name or destination already exists."}, 400)
-            os.rename(old_path, new_path)
-            self.send_json({"ok": True})
+            with jobs.JOB_LOCK:
+                if jobs.job_status["active"]:
+                    return self.send_json({"ok": False, "error": "Wait for the running job to finish."}, 409)
+                try:
+                    old_path, new_path = safe_tour_path(old_name), safe_tour_path(new_name)
+                except ValueError:
+                    return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+                if not os.path.exists(old_path) or os.path.exists(new_path):
+                    return self.send_json({"ok": False, "error": "Invalid name or destination already exists."}, 400)
+                os.rename(old_path, new_path)
+                self.send_json({"ok": True})
 
         elif parsed.path == "/api/delete":
             name = payload.get("name", "")
-            if download_status["active"]:
-                return self.send_json({"ok": False, "error": "Wait for the running download to finish."}, 409)
-            try:
-                t_path = safe_tour_path(name)
-            except ValueError:
-                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
-            if os.path.exists(t_path) and os.path.isdir(t_path):
-                shutil.rmtree(t_path)
-                return self.send_json({"ok": True})
-            self.send_json({"ok": False, "error": "Tour folder not found."}, 404)
+            with jobs.JOB_LOCK:
+                if jobs.job_status["active"]:
+                    return self.send_json({"ok": False, "error": "Wait for the running job to finish."}, 409)
+                try:
+                    t_path = safe_tour_path(name)
+                except ValueError:
+                    return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+                if os.path.exists(t_path) and os.path.isdir(t_path):
+                    shutil.rmtree(t_path)
+                    return self.send_json({"ok": True})
+                self.send_json({"ok": False, "error": "Tour folder not found."}, 404)
 
     def upload_audio(self, content_length):
         if content_length <= 0 or content_length > MAX_AUDIO_UPLOAD_BYTES + 1024 * 1024:
@@ -729,7 +747,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
 def create_http_server():
     for port in range(PORT, 65536):
         try:
-            return HTTPServer(("127.0.0.1", port), StudioHandler)
+            return ThreadingHTTPServer(("127.0.0.1", port), StudioHandler)
         except OSError as error:
             if error.errno != errno.EADDRINUSE and getattr(error, "winerror", None) not in (10048, 10013):
                 raise
