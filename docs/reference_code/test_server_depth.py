@@ -28,7 +28,10 @@ class DepthArchive(unittest.TestCase):
             pitch=0.0,
             roll=0.0,
             date=None,
-            image_sizes=[types.SimpleNamespace(x=8, y=4)],
+            image_sizes=[
+                types.SimpleNamespace(x=8, y=4),
+                types.SimpleNamespace(x=16, y=8),
+            ],
             source=None,
             uploader=None,
             copyright_message=None,
@@ -44,6 +47,8 @@ class DepthArchive(unittest.TestCase):
 
     def test_depth_lookup_retries_without_depth_and_saves_map(self):
         calls = []
+        download_calls = []
+        progress_messages = []
 
         class Session:
             def __enter__(self):
@@ -58,21 +63,71 @@ class DepthArchive(unittest.TestCase):
                 raise ValueError("depth parsing failed")
             return self.full
 
+        def fake_download(pano, path, zoom, quality):
+            download_calls.append((pano, path, zoom, quality))
+            with open(path, "wb") as image_file:
+                image_file.write(b"x" * (2 * server.MEBIBYTE))
+            return "done"
+
+        update_status = server.update_job_status
+
+        def capture_progress(status, **updates):
+            if "message" in updates:
+                progress_messages.append(updates["message"])
+            update_status(status, **updates)
+
         with patch.object(server, "TimeoutSession", Session), \
                 patch.object(server.streetview, "find_panorama_by_id", find_by_id), \
-                patch.object(server, "download_one", return_value="done"):
+                patch.object(server, "download_one", side_effect=fake_download), \
+                patch.object(server, "update_job_status", side_effect=capture_progress), \
+                patch.dict(server.CONFIG, {"default_zoom_level": 3}):
             server.background_download_worker(
                 self.status, types.SimpleNamespace(is_set=lambda: False),
-                "test", self.tour_dir, [types.SimpleNamespace(id="p1")]
+                "test", self.tour_dir, [
+                    types.SimpleNamespace(
+                        id="p1",
+                        image_sizes=[
+                            types.SimpleNamespace(x=8, y=4),
+                            types.SimpleNamespace(x=16, y=8),
+                        ],
+                    )
+                ]
             )
 
         self.assertEqual([call[1] for call in calls], [True, False])
         self.assertIs(calls[0][2], calls[1][2])
+        self.assertEqual(download_calls[0][2:], (1, 95))
         depth_path = os.path.join(self.tour_dir, "depth", "pano_001.npz")
         with np.load(depth_path) as saved:
             np.testing.assert_array_equal(saved["depth"], self.depth_data)
         with open(os.path.join(self.tour_dir, "tour_data.json"), encoding="utf-8") as file:
-            self.assertEqual(json.load(file)[0]["file"], "pano_001.jpg")
+            entry = json.load(file)[0]
+        self.assertEqual((entry["file"], entry["width"], entry["height"]), ("pano_001.jpg", 16, 8))
+        with open(os.path.join(self.tour_dir, "meta", "pano_001.json"), encoding="utf-8") as file:
+            metadata = json.load(file)
+        self.assertEqual((metadata["width"], metadata["height"]), (16, 8))
+        self.assertTrue(any("average image size: 2.0 MB" in message for message in progress_messages))
+
+    def test_insufficient_free_space_stops_before_creating_tour(self):
+        tour_path = os.path.join(self.tour_dir, "not-created")
+        route_pano = types.SimpleNamespace(
+            id="large",
+            image_sizes=[types.SimpleNamespace(x=10000, y=5000)],
+        )
+        with patch.object(
+            server.shutil, "disk_usage", return_value=types.SimpleNamespace(free=server.MEBIBYTE)
+        ) as disk_usage, patch.object(server, "download_one") as download:
+            with self.assertRaisesRegex(
+                RuntimeError, r"1\.0 MB free; 10\.9 MB required"
+            ):
+                server.background_download_worker(
+                    self.status, types.SimpleNamespace(is_set=lambda: False),
+                    "test", tour_path, [route_pano]
+                )
+
+        disk_usage.assert_called_once_with(server.TOURS_DIR)
+        download.assert_not_called()
+        self.assertFalse(os.path.exists(tour_path))
 
     def test_trim_removes_matching_depth_map(self):
         previous_tours_dir = server.TOURS_DIR

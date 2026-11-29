@@ -30,6 +30,9 @@ AUDIO_DIR = os.path.join(STUDIO_DIR, "audio")
 AUDIO_SELECTION_FILE = os.path.join(AUDIO_DIR, ".selected-audio")
 AUDIO_EXTENSIONS = (".mp3", ".ogg", ".wav")
 MAX_AUDIO_UPLOAD_BYTES = 100 * 1024 * 1024
+BYTES_PER_PIXEL = 0.2085
+DISK_SPACE_SAFETY_FACTOR = 1.1
+MEBIBYTE = 1024 * 1024
 FOLDER_PICKER_LOCK = threading.Lock()
 
 DEFAULT_CONFIG = {
@@ -153,6 +156,14 @@ def increment_job_count(status, name, current=None):
         if current is not None:
             status["current"] = current
 
+def estimate_panorama_bytes(pano):
+    if pano is None:
+        return 0
+    if not pano.image_sizes:
+        raise ValueError(f"Cannot estimate disk space: panorama {pano.id} has no image sizes.")
+    largest_size = pano.image_sizes[-1]
+    return largest_size.x * largest_size.y * BYTES_PER_PIXEL
+
 def load_tour_info(tour_path):
     info_path = os.path.join(tour_path, "tour_info.json")
     if not os.path.isfile(info_path):
@@ -244,6 +255,17 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
                                existing_data=None, prepend=False):
     if cancel.is_set():
         return
+    estimated_bytes = sum(estimate_panorama_bytes(pano) for pano in pano_list)
+    required_bytes = math.ceil(estimated_bytes * DISK_SPACE_SAFETY_FACTOR)
+    free_bytes = shutil.disk_usage(TOURS_DIR).free
+    if free_bytes < required_bytes:
+        free_mb = free_bytes / MEBIBYTE
+        required_mb = required_bytes / MEBIBYTE
+        raise RuntimeError(
+            f"Not enough disk space: {free_mb:.1f} MB free; "
+            f"{required_mb:.1f} MB required (including 10% safety margin)."
+        )
+
     os.makedirs(tour_path, exist_ok=True)
     tour_data = list(existing_data) if existing_data is not None else []
     tour_info = load_tour_info(tour_path)
@@ -256,7 +278,11 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
     }
     start_idx = len(tour_data)
     downloaded_data = []
-    update_job_status(status, total=len(pano_list), current=0)
+    size_samples = []
+    update_job_status(
+        status, total=len(pano_list), current=0,
+        message=f"Estimated image data: {estimated_bytes / MEBIBYTE:.1f} MB; disk space is available."
+    )
 
     for i, detail in enumerate(pano_list):
         if cancel.is_set():
@@ -294,8 +320,11 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
                 increment_job_count(status, "unavailable", i + 1)
                 continue
 
+            if not detail.image_sizes:
+                raise ValueError(f"Panorama {detail.id} has no image sizes.")
+            zoom_level = len(detail.image_sizes) - 1
             download_result = download_one(
-                detail, filepath, CONFIG["default_zoom_level"], quality=95
+                detail, filepath, zoom_level, quality=95
             )
         except Exception:
             increment_job_count(status, "failed", i + 1)
@@ -303,13 +332,30 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
                 continue
             raise
 
+        image_size_bytes = os.path.getsize(filepath)
+        if len(size_samples) < 2:
+            size_samples.append(image_size_bytes)
+        if size_samples:
+            average_image_bytes = sum(size_samples) / len(size_samples)
+            remaining_images = len(pano_list) - i - 1
+            remaining_bytes = average_image_bytes * remaining_images
+            update_job_status(
+                status,
+                current=i + 1,
+                message=(
+                    f"Saved {filename}; average image size: "
+                    f"{average_image_bytes / MEBIBYTE:.1f} MB; estimated remaining: "
+                    f"{remaining_bytes / MEBIBYTE:.1f} MB."
+                )
+            )
+
         if detail.depth is not None:
             depth_dir = os.path.join(tour_path, "depth")
             os.makedirs(depth_dir, exist_ok=True)
             depth_filename = os.path.splitext(filename)[0] + ".npz"
             save_depth(detail.depth, os.path.join(depth_dir, depth_filename))
 
-        record = pano_record(detail, CONFIG["default_zoom_level"])
+        record = pano_record(detail, zoom_level)
         metadata_dir = os.path.join(tour_path, "meta")
         os.makedirs(metadata_dir, exist_ok=True)
         metadata_filename = os.path.splitext(filename)[0] + ".json"
@@ -630,8 +676,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             if not s_lat or not e_lat:
                 return self.send_json({"ok": False, "error": "Invalid Google Maps URLs. Ensure @lat,lon is in the link."}, 400)
             panos = trace_road_panos(s_lat, s_lon, e_lat, e_lon, max_limit=250)
-            mb_per_image = {5: 13.5, 4: 4.5, 3: 1.2}.get(CONFIG["default_zoom_level"], 13.5)
-            est_mb = round(len(panos) * mb_per_image, 1)
+            est_mb = round(sum(estimate_panorama_bytes(pano) for pano in panos) / MEBIBYTE, 1)
             self.send_json({"ok": True, "count": len(panos), "est_mb": est_mb})
 
         elif parsed.path == "/api/download":

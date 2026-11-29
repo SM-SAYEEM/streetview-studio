@@ -210,7 +210,7 @@ Do them in this order. Commit after each card.
 - [x] **D1** atomic writes and retries
 - [x] **D2** save all metadata
 - [x] **D3** save depth maps
-- [ ] **D4** master image quality and disk space
+- [x] **D4** master image quality and disk space
 - [ ] **V2** viewing copies
 - [ ] **S5** scan stop reason
 - [ ] **S6** coordinate and link validation
