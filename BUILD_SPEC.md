@@ -207,7 +207,7 @@ Do them in this order. Commit after each card.
 - [x] **P0** live probe of real data (before any history code)
 - [x] **M1a** zoom default
 - [x] **R1** job manager, threaded server, cancel
-- [ ] **D1** atomic writes and retries
+- [x] **D1** atomic writes and retries
 - [ ] **D2** save all metadata
 - [ ] **D3** save depth maps
 - [ ] **D4** master image quality and disk space

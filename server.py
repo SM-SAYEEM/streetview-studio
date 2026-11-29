@@ -15,6 +15,8 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from streetlevel import streetview
 import jobs
+from download_one import download_one
+from helpers import TimeoutSession, write_json_atomic
 
 PORT = 8080
 if getattr(sys, "frozen", False):
@@ -151,17 +153,36 @@ def increment_job_count(status, name, current=None):
         if current is not None:
             status["current"] = current
 
+def is_year_tour(tour_path, tour_data):
+    if any(isinstance(entry, dict) and entry.get("capture_year") is not None
+           for entry in tour_data):
+        return True
+    info_path = os.path.join(tour_path, "tour_info.json")
+    if not os.path.isfile(info_path):
+        return False
+    with open(info_path, "r", encoding="utf-8") as info_file:
+        info = json.load(info_file)
+    return isinstance(info, dict) and info.get("capture_year") is not None
+
 def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_bearing=None, max_limit=150, skip_ids=None):
+    with TimeoutSession() as session:
+        return _trace_road_panos(
+            start_lat, start_lon, end_lat, end_lon, initial_bearing,
+            max_limit, skip_ids, session
+        )
+
+def _trace_road_panos(start_lat, start_lon, end_lat, end_lon, initial_bearing,
+                      max_limit, skip_ids, session):
     """রাস্তার গ্রাফ ধরে স্টার্ট থেকে এন্ড পয়েন্ট পর্যন্ত প্যানোরামা লিস্ট তৈরি"""
     if skip_ids is None:
         skip_ids = set()
 
-    current = streetview.find_panorama(start_lat, start_lon)
+    current = streetview.find_panorama(start_lat, start_lon, session=session)
     if not current:
         return []
 
     has_end = end_lat is not None and end_lon is not None
-    end_pano = streetview.find_panorama(end_lat, end_lon) if has_end else None
+    end_pano = streetview.find_panorama(end_lat, end_lon, session=session) if has_end else None
     target_bearing = initial_bearing if initial_bearing is not None else (
         get_bearing(start_lat, start_lon, end_lat, end_lon) if has_end else 0
     )
@@ -174,7 +195,7 @@ def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_b
             break
 
         visited.add(current.id)
-        detail = streetview.find_panorama_by_id(current.id)
+        detail = streetview.find_panorama_by_id(current.id, session=session)
         if detail is None:
             break
         results.append(detail)
@@ -185,7 +206,7 @@ def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_b
         if has_end and haversine_meters(detail.lat, detail.lon, end_lat, end_lon) < 15:
             if end_pano and end_pano.id not in visited:
                 visited.add(end_pano.id)
-                end_detail = streetview.find_panorama_by_id(end_pano.id)
+                end_detail = streetview.find_panorama_by_id(end_pano.id, session=session)
                 if end_detail:
                     results.append(end_detail)
             break
@@ -220,6 +241,7 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
         return
     os.makedirs(tour_path, exist_ok=True)
     tour_data = list(existing_data) if existing_data is not None else []
+    year_tour = is_year_tour(tour_path, tour_data)
     start_idx = len(tour_data)
     downloaded_data = []
     update_job_status(status, total=len(pano_list), current=0)
@@ -240,25 +262,33 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
 
         update_job_status(status, message=f"Downloading {filename} ({i+1}/{len(pano_list)})...")
         try:
-            streetview.download_panorama(detail, filepath, zoom=CONFIG["default_zoom_level"])
-            downloaded_data.append({
-                "id": detail.id,
-                "file": filename,
-                "lat": detail.lat,
-                "lon": detail.lon,
-                "heading": detail.heading,
-                "links": [{"id": l.pano.id, "direction": math.degrees(l.direction)} for l in detail.links]
-            })
+            download_result = download_one(
+                detail, filepath, CONFIG["default_zoom_level"], quality=95
+            )
+        except Exception:
+            increment_job_count(status, "failed", i + 1)
+            if year_tour:
+                continue
+            raise
 
-            # প্রতি ছবি নামার সাথে সাথে JSON সেভ রাখা যাতে মাঝপথে থামলেও ডেটা নষ্ট না হয়
-            with open(os.path.join(tour_path, "tour_data.json"), "w", encoding="utf-8") as f:
-                ordered_data = list(reversed(downloaded_data)) + tour_data if prepend else tour_data + downloaded_data
-                json.dump(ordered_data, f, indent=2)
+        downloaded_data.append({
+            "id": detail.id,
+            "file": filename,
+            "lat": detail.lat,
+            "lon": detail.lon,
+            "heading": detail.heading,
+            "links": [{"id": l.pano.id, "direction": math.degrees(l.direction)} for l in detail.links]
+        })
+
+        # প্রতি ছবি নামার সাথে সাথে JSON সেভ রাখা যাতে মাঝপথে থামলেও ডেটা নষ্ট না হয়
+        ordered_data = list(reversed(downloaded_data)) + tour_data if prepend else tour_data + downloaded_data
+        try:
+            write_json_atomic(os.path.join(tour_path, "tour_data.json"), ordered_data)
         except Exception:
             increment_job_count(status, "failed", i + 1)
             raise
 
-        increment_job_count(status, "done", i + 1)
+        increment_job_count(status, download_result, i + 1)
 
     if cancel.is_set():
         update_job_status(status, message="Cancellation requested. Completed images were kept.")
@@ -341,28 +371,18 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return self.send_json({"ok": False, "error": f"Selected panorama file not found: {filename}"}, 404)
 
         reduced_data = tour_data[1:] if side == "first" else tour_data[:-1]
-        temp_json = json_file + ".trim.tmp"
         try:
-            with open(temp_json, "w", encoding="utf-8") as f:
-                json.dump(reduced_data, f, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temp_json, json_file)
+            write_json_atomic(json_file, reduced_data)
         except OSError as e:
-            if os.path.exists(temp_json):
-                os.remove(temp_json)
+            if os.path.exists(json_file + ".part"):
+                os.remove(json_file + ".part")
             return self.send_json({"ok": False, "error": f"Could not update tour data: {str(e)}"}, 500)
 
         try:
             os.remove(filepath)
         except OSError as e:
-            restore_temp = json_file + ".restore.tmp"
             try:
-                with open(restore_temp, "w", encoding="utf-8") as f:
-                    json.dump(tour_data, f, indent=2)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(restore_temp, json_file)
+                write_json_atomic(json_file, tour_data)
             except OSError:
                 pass
             return self.send_json({"ok": False, "error": f"Could not delete the selected panorama: {str(e)}"}, 500)

@@ -15,6 +15,8 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 ├── build_exe.bat                   # Builds a one-file Windows executable with PyInstaller
 ├── server.py                       # Local HTTP server, REST API & background panorama scraper
 ├── jobs.py                         # Single-job manager, shared status, lock and cancellation event
+├── download_one.py                 # Retry, decode-check, and atomically promote panorama images
+├── helpers.py                      # Request timeouts and atomic JSON persistence utilities
 ├── ARCHITECTURE.md                 # Current implemented system blueprint (this file)
 ├── ROADMAP.md                      # Future feature backlog & task checklist for Builder AI
 ├── README.md                       # Public GitHub documentation & setup guide
@@ -59,6 +61,7 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 - **Tour request safety:** API requests validate the local `Host` and `Origin`; POST bodies require JSON except multipart audio uploads. Tour operations resolve names to direct children of the configured tours directory, and decoded static paths are containment-checked before serving.
 - **Job manager:** `POST /api/download`, `/api/extend`, and `/api/prepend` reserve one background job with `jobs.start_job(kind, tour_name, work)`. Each job resolves its tour folder once and reads `tour_data.json` inside the worker. A concurrent job receives 409.
 - **Threaded requests and folder safety:** `ThreadingHTTPServer` keeps status and UI requests responsive during route tracing/downloads. `jobs.JOB_LOCK` serializes job starts with trim, rename, delete, and Tours Directory changes; the native folder picker has its own lock.
+- **Atomic archive pipeline:** Metadata lookups share a `TimeoutSession` with a 20-second request timeout. Each panorama download writes a `.part.jpg`, retries up to three times, verifies a full decode and the expected dimensions, then atomically replaces the final image. Existing images count as complete only after the same validation. `tour_data.json` is written through a flushed/fsynced temporary file and atomic replace, and entries are added only after the image is in place. A failed current-imagery download stops the job to preserve route continuity; a tour marked with `capture_year` records that position as failed and continues.
 - `POST /api/scan`: Extracts `@lat,lon` from Start & End Google Maps URLs, traverses `pano.links` using weighted target+momentum bearing (`score = diff_target*0.6 + diff_momentum*0.4`), ensures the final destination panorama is included, and estimates disk size from config quality (`Zoom 5: 13.5 MB`, `Zoom 4: 4.5 MB`, `Zoom 3: 1.2 MB` per image).
 - **Scan quality guidance:** The scan result displays the active configured quality and recommends Zoom 5 when the saved setting is below 5. P0 measured `0.2085 bytes/pixel` for the quality-95 archive-size estimate in `docs/reference_code/inventory.py`; the probe confirmed historical captures from 2022, 2015, and 2013 at a nearby highway point.
 - `POST /api/download`: The background job refuses an existing destination tour, then downloads panoramas using `config.json`'s `default_zoom_level` and flushes `tour_data.json` incrementally after each image.
