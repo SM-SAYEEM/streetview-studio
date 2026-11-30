@@ -122,7 +122,7 @@ class HistoricalTours(unittest.TestCase):
         self.assertEqual(updated_info["plan"][0]["status"], "trimmed")
         self.assertEqual(updated_info["state"], "incomplete")
         self.assertTrue(updated_info["trimmed"])
-        server.validate_resumable_history_plan(updated_info["plan"])
+        server.validate_resumable_history_plan(updated_info["plan"], 2022)
         self.assertEqual(updated_info["plan"][0]["status"], "trimmed")
         with open(os.path.join(folder, "tour_data.json"), encoding="utf-8") as file:
             self.assertEqual(len(json.load(file)), 1)
@@ -130,8 +130,10 @@ class HistoricalTours(unittest.TestCase):
     def test_tours_endpoint_adds_year_fields_and_ignores_bad_tour_info(self):
         historical = os.path.join(self.tours_dir, "Place__2022")
         legacy = os.path.join(self.tours_dir, "Legacy")
+        planned = os.path.join(self.tours_dir, "Planned__2023")
         os.makedirs(historical)
         os.makedirs(legacy)
+        os.makedirs(planned)
         entry = {"id": "pano", "file": "pano.jpg", "lat": 23.0, "lon": 90.0}
         for folder in (historical, legacy):
             with open(os.path.join(folder, "tour_data.json"), "w", encoding="utf-8") as file:
@@ -144,6 +146,16 @@ class HistoricalTours(unittest.TestCase):
             }, file)
         with open(os.path.join(legacy, "tour_info.json"), "w", encoding="utf-8") as file:
             file.write("{")
+        with open(os.path.join(planned, "tour_info.json"), "w", encoding="utf-8") as file:
+            json.dump({
+                "capture_year": 2023,
+                "place_name": "Planned",
+                "state": "cancelled",
+                "route": [
+                    {"route_index": 0, "lat": 23.0, "lon": 90.0},
+                    {"route_index": 1, "lat": 23.1, "lon": 90.1},
+                ],
+            }, file)
 
         responses = []
         handler = types.SimpleNamespace(
@@ -159,6 +171,10 @@ class HistoricalTours(unittest.TestCase):
         self.assertEqual(tours["Place__2022"]["place_name"], "Place")
         self.assertEqual(tours["Place__2022"]["state"], "incomplete")
         self.assertNotIn("capture_year", tours["Legacy"])
+        self.assertEqual(tours["Planned__2023"]["count"], 0)
+        self.assertEqual(tours["Planned__2023"]["state"], "cancelled")
+        self.assertEqual(tours["Planned__2023"]["start_lat"], 23.0)
+        self.assertEqual(tours["Planned__2023"]["end_lon"], 90.1)
 
 
 if __name__ == "__main__":

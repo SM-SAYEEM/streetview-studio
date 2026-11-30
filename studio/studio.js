@@ -877,8 +877,9 @@ async function refreshServerStatus() {
         setEngineStatus(st.active ? 'downloading' : 'ready');
         updateProgressCounts(st.counts, st.total);
         updateYearDownloadControls();
-        if (st.kind === 'history_download' && st.result && st.result.years) {
-            renderHistoryDownloadResults(st.result);
+        if ((st.kind === 'history_download' || st.kind === 'history_resume') &&
+            st.result && st.result.years) {
+            renderHistoryDownloadResults(st.result, st.kind === 'history_resume');
             (Array.isArray(st.finished_tours) ? st.finished_tours : []).forEach(name => {
                 if (!seenFinishedTours.has(name)) {
                     seenFinishedTours.add(name);
@@ -916,14 +917,16 @@ async function refreshServerStatus() {
     }
 }
 
-function renderHistoryDownloadResults(result) {
+function renderHistoryDownloadResults(result, isResume = false) {
     const years = result.years || {};
     const entries = Object.entries(years).sort((a, b) => Number(a[0]) - Number(b[0]));
     historyDownloadResults.replaceChildren();
     historyDownloadResults.classList.remove('hidden');
 
     const heading = document.createElement('h3');
-    heading.textContent = 'Historical Download Results';
+    heading.textContent = isResume
+        ? 'Historical Resume Results'
+        : 'Historical Download Results';
     historyDownloadResults.appendChild(heading);
     if (entries.length === 0) {
         const empty = document.createElement('p');
@@ -1076,6 +1079,14 @@ function renderTours(tours) {
             return node;
         };
         button('Open Viewer', 'primary', () => openViewer(t.name));
+        if (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') {
+            const resumeButton = button(
+                'Resume',
+                'secondary',
+                () => resumeHistoryTour(t.name, resumeButton)
+            );
+            resumeButton.disabled = activeJob;
+        }
         const hasViewCopies = Boolean(t.has_view_copies);
         const needsViewCopies = Boolean(t.needs_view_copies);
         const viewCopyButton = button(
@@ -1132,6 +1143,27 @@ async function toggleViewCopies(tourName, button, hasViewCopies) {
         alert(deleting ? "Server error while deleting viewing copies." : "Server error while creating viewing copies.");
     } finally {
         if (!jobStarted) button.disabled = false;
+    }
+}
+
+async function resumeHistoryTour(tourName, button) {
+    button.disabled = true;
+    try {
+        const response = await fetch('/api/history/resume', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: tourName })
+        });
+        const data = await readJsonResponse(response);
+        if (!response.ok || !data.ok) {
+            throw new Error(data.error || `Could not resume ${tourName} (HTTP ${response.status}).`);
+        }
+        historyDownloadResults.replaceChildren();
+        historyDownloadResults.classList.remove('hidden');
+        startProgressPolling();
+    } catch (error) {
+        alert(error.message);
+        button.disabled = false;
     }
 }
 
