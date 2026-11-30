@@ -204,6 +204,11 @@ def estimate_panorama_bytes(pano, zoom=None):
     size = pano.image_sizes[size_index]
     return size.x * size.y * BYTES_PER_PIXEL
 
+def configured_panorama_zoom(pano):
+    if not pano.image_sizes:
+        raise ValueError(f"Panorama {pano.id} has no image sizes.")
+    return max(0, min(int(CONFIG["default_zoom_level"]), len(pano.image_sizes) - 1))
+
 def load_tour_info(tour_path):
     info_path = os.path.join(tour_path, "tour_info.json")
     if not os.path.isfile(info_path):
@@ -817,9 +822,7 @@ def history_download_worker(status, cancel, scan_result, place_name, selected_ye
                             f"Expected capture year {year}, found {observed_year}."
                         )
                     else:
-                        if not full.image_sizes:
-                            raise ValueError(f"Panorama {pano_id} has no image sizes.")
-                        zoom_level = len(full.image_sizes) - 1
+                        zoom_level = configured_panorama_zoom(full)
                         download_one(full, filepath, zoom_level, quality=95)
 
                         if full.date is None:
@@ -940,7 +943,10 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
                                existing_data=None, prepend=False):
     if cancel.is_set():
         return
-    estimated_bytes = sum(estimate_panorama_bytes(pano) for pano in pano_list)
+    estimated_bytes = sum(
+        estimate_panorama_bytes(pano, CONFIG["default_zoom_level"])
+        for pano in pano_list
+    )
     required_bytes = math.ceil(estimated_bytes * DISK_SPACE_SAFETY_FACTOR)
     free_bytes = shutil.disk_usage(TOURS_DIR).free
     if free_bytes < required_bytes:
@@ -1005,9 +1011,7 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
                 increment_job_count(status, "unavailable", i + 1)
                 continue
 
-            if not detail.image_sizes:
-                raise ValueError(f"Panorama {detail.id} has no image sizes.")
-            zoom_level = len(detail.image_sizes) - 1
+            zoom_level = configured_panorama_zoom(detail)
             download_result = download_one(
                 detail, filepath, zoom_level, quality=95
             )
@@ -1615,15 +1619,22 @@ class StudioHandler(SimpleHTTPRequestHandler):
             (start_lat, start_lon), error = parse_point_link(payload.get("start_link", ""), "Start")
             if error:
                 return self.send_json({"ok": False, "error": error}, 400)
-            (end_lat, end_lon), error = parse_point_link(payload.get("end_link", ""), "End")
-            if error:
-                return self.send_json({"ok": False, "error": error}, 400)
 
             via_links = payload.get("via_links", [])
             if via_links is None:
                 via_links = []
             if not isinstance(via_links, list):
                 return self.send_json({"ok": False, "error": "Via points must be a list of full Maps links."}, 400)
+            if any(not isinstance(link, str) for link in via_links):
+                return self.send_json({"ok": False, "error": "Via points must be full Maps links."}, 400)
+            via_links = [link.strip() for link in via_links if link.strip()]
+            end_link = payload.get("end_link", "")
+            if (not isinstance(end_link, str) or not end_link.strip()) and via_links:
+                end_link = via_links.pop()
+            (end_lat, end_lon), error = parse_point_link(end_link, "End")
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
+
             points = [(start_lat, start_lon)]
             for index, link in enumerate(via_links, 1):
                 (via_lat, via_lon), error = parse_point_link(link, f"Via point {index}")

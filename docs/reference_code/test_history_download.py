@@ -78,7 +78,7 @@ class HistoricalDownload(unittest.TestCase):
             "result": None,
         }
 
-    def run_worker(self, years, folder_names=None, conflict_mode=None, lookup=None):
+    def run_worker(self, years, folder_names=None, conflict_mode=None, lookup=None, zoom_config=5):
         folders = folder_names or {
             str(year): os.path.join(self.tours_dir, f"Place__{year}")
             for year in years
@@ -106,7 +106,9 @@ class HistoricalDownload(unittest.TestCase):
             return lookup[pano_id]
 
         def fake_download(pano, path, zoom, quality):
-            self.assertEqual((zoom, quality), (0, 95))
+            self.assertEqual((zoom, quality), (
+                min(zoom_config, len(pano.image_sizes) - 1), 95
+            ))
             with open(path, "wb") as image_file:
                 image_file.write(pano.id.encode("ascii"))
             return "done"
@@ -115,7 +117,8 @@ class HistoricalDownload(unittest.TestCase):
                 patch.object(server, "TimeoutSession", Session), \
                 patch.object(server.streetview, "find_panorama_by_id", side_effect=find_by_id), \
                 patch.object(server, "download_one", side_effect=fake_download), \
-                patch.object(server, "make_view_copy", return_value=False):
+                patch.object(server, "make_view_copy", return_value=False), \
+                patch.dict(server.CONFIG, {"default_zoom_level": zoom_config}):
             server.history_download_worker(
                 self.status,
                 types.SimpleNamespace(is_set=lambda: False),
@@ -178,6 +181,21 @@ class HistoricalDownload(unittest.TestCase):
 
         self.run_worker([2022], lookup=find_by_id)
         self.assertEqual(calls, [True, False])
+
+    def test_historical_download_uses_configured_zoom(self):
+        panorama = make_panorama("pano-2022", 2022)
+        panorama.image_sizes = [
+            types.SimpleNamespace(x=(index + 1) * 16, y=(index + 1) * 8)
+            for index in range(6)
+        ]
+        folders = self.run_worker(
+            [2022],
+            lookup={"pano-2022": panorama},
+            zoom_config=3
+        )
+        with open(os.path.join(folders["2022"], "tour_data.json"), encoding="utf-8") as file:
+            tour_data = json.load(file)
+        self.assertEqual((tour_data[0]["width"], tour_data[0]["height"]), (64, 32))
 
     def test_mismatched_year_is_skipped_without_saving_image(self):
         lookup = {

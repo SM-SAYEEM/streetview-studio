@@ -39,8 +39,18 @@
                     <input type="text" id="start-link" placeholder="Paste starting Street View URL with @lat,lon...">
                 </div>
                 <div class="field">
-                    <label for="end-link">End Point URL (Google Maps Street View)</label>
-                    <input type="text" id="end-link" placeholder="Paste destination Street View URL with @lat,lon...">
+                    <label>Via Point Links (Optional)</label>
+                    <div id="via-point-links" class="via-point-list" aria-label="Optional route via points">
+                        <div class="via-point-row">
+                            <input type="text" class="via-point-link" aria-label="Via point 1 Google Maps Street View URL" placeholder="Via point 1 — paste a Google Maps Street View URL">
+                            <button class="btn secondary small btn-remove-via" type="button" aria-label="Remove via point 1">Remove</button>
+                        </div>
+                    </div>
+                    <button id="btn-add-via" class="btn secondary small via-add-button" type="button">Add Via Point</button>
+                </div>
+                <div class="field">
+                    <label for="end-link">End Point URL (Google Maps Street View, optional when a Via Point is provided)</label>
+                    <input type="text" id="end-link" placeholder="Paste destination Street View URL, or use the last Via Point">
                 </div>
                 <div class="field">
                     <label for="route-note">Route Note (Optional)</label>
@@ -70,6 +80,26 @@
                     </div>
                 </div>
                 <div id="year-cards" class="year-cards"></div>
+                <section class="route-preview" aria-labelledby="route-preview-heading">
+                    <h3 id="route-preview-heading">Offline Route Preview</h3>
+                    <div class="route-preview-controls">
+                        <label for="route-preview-rotation">Rotate</label>
+                        <input id="route-preview-rotation" type="range" min="-180" max="180" step="1" value="0">
+                        <output id="route-preview-rotation-value" for="route-preview-rotation">0°</output>
+                        <button id="route-preview-reset" class="btn secondary small" type="button">Reset View</button>
+                    </div>
+                    <canvas id="route-preview-canvas" width="900" height="280"
+                            aria-label="Scanned route preview with Start, End, and selected-year coverage"></canvas>
+                    <div class="route-preview-legend" aria-hidden="true">
+                        <span><i class="route-legend-line"></i>Route</span>
+                        <span><i class="route-legend-start"></i>Start</span>
+                        <span><i class="route-legend-end"></i>End</span>
+                        <span><i class="route-legend-missing"></i>Missing position</span>
+                        <span><i class="route-legend-gap"></i>Gap over 30 m</span>
+                    </div>
+                    <p id="route-preview-selection" class="muted">Select a capture year to show missing positions and large gaps.</p>
+                    <ul id="route-gap-list" class="route-gap-list"></ul>
+                </section>
                 <div class="year-selection-footer">
                     <p id="year-selection-summary" class="muted">Select one or more years to estimate the combined size.</p>
                     <button id="btn-download-years" class="btn primary" type="button" disabled>Download Selected Years</button>

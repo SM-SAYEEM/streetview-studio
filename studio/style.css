@@ -136,6 +136,12 @@ input[type="text"], input[type="number"] {
 
 input:focus { border-color: var(--primary); }
 
+.via-point-list { display: flex; flex-direction: column; gap: 8px; }
+.via-point-row { display: flex; align-items: center; gap: 8px; }
+.via-point-row input { flex: 1; min-width: 0; }
+.via-point-row .btn { flex: 0 0 auto; }
+.via-add-button { align-self: flex-start; }
+
 .action-row { margin-top: 16px; }
 
 .btn {
@@ -239,6 +245,44 @@ input:focus { border-color: var(--primary); }
 }
 .year-card-heading strong { color: #fff; font-size: 15px; }
 .year-card-content p { color: #cbd5e1; font-size: 12px; overflow-wrap: anywhere; }
+.route-preview {
+    margin-top: 14px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: rgba(10, 12, 16, 0.62);
+}
+.route-preview h3 { margin-bottom: 8px; font-size: 14px; color: #e2e8f0; }
+.route-preview-controls {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin-bottom: 9px;
+}
+.route-preview-controls input[type="range"] { flex: 1; min-width: 80px; accent-color: var(--primary); }
+.route-preview-controls output { min-width: 38px; color: #cbd5e1; font-size: 12px; text-align: right; }
+.route-preview-controls .btn { flex: 0 0 auto; }
+#route-preview-canvas {
+    display: block;
+    width: 100%;
+    height: 240px;
+    border-radius: 7px;
+    background: rgba(5, 7, 11, 0.82);
+    cursor: grab;
+    touch-action: none;
+}
+#route-preview-canvas:active { cursor: grabbing; }
+.route-preview-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 9px; color: var(--muted); font-size: 11px; }
+.route-preview-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.route-preview-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+.route-legend-line { background: #60a5fa; }
+.route-legend-start { background: #34d399; }
+.route-legend-end { background: #f97373; }
+.route-legend-missing { background: #ef4444; }
+.route-preview-legend .route-legend-gap { width: 18px; height: 0; border-top: 2px dashed #fbbf24; border-radius: 0; }
+#route-preview-selection { margin-top: 8px; font-size: 12px; }
+.route-gap-list { margin: 4px 0 0 18px; color: #fbbf24; font-size: 12px; }
+.route-gap-list:empty { display: none; }
 .year-status {
     display: inline-flex;
     padding: 2px 9px;
@@ -378,4 +422,10 @@ input:focus { border-color: var(--primary); }
     .audio-management-row { align-items: stretch; flex-direction: column; }
     .audio-management-row .btn { align-self: flex-start; }
     .history-download-result-row { align-items: flex-start; flex-direction: column; }
+    #route-preview-canvas { height: 190px; }
+    .route-preview-controls { flex-wrap: wrap; }
+    .route-preview-controls label { flex: 0 0 auto; }
+    .route-preview-controls input[type="range"] { flex: 1 1 120px; }
+    .via-point-row { align-items: stretch; flex-direction: column; }
+    .via-point-row .btn { align-self: flex-start; }
 }

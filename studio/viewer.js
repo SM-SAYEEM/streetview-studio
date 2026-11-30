@@ -39,23 +39,17 @@ let viewerLoaded = false;
 let transitionOverlayFadeHandler = null;
 let idleTimer = null;
 let zenModeTimeoutMs = 5000;
-const rotatingKeys = new Set();
+const heldKeys = new Set();
 let cameraRotationActive = false;
+let targetYaw = 0;
+let targetPitch = 0;
+let lastCameraFrameAt = 0;
 let isPointerSteering = false;
 let isSwayEnabled = false;
 let swayStartedAt = 0;
 let swayLastAngle = 0;
 const swayAmplitude = 10;
 const swayPeriodMs = 12000;
-let cameraRotation = {
-    startYaw: 0,
-    startPitch: 0,
-    targetYaw: 0,
-    targetPitch: 0,
-    startedAt: 0,
-    duration: 320,
-    lastFrameAt: 0
-};
 
 setupRouteMap();
 setupSoundscape();
@@ -85,7 +79,11 @@ function loadTourData() {
             tourData = data;
             const captureYear = tourData[0] && tourData[0].capture_year;
             if (captureYear != null) {
-                const title = `${tourName} — ${captureYear}`;
+                const yearSuffix = `__${captureYear}`;
+                const placeName = (tourName.endsWith(yearSuffix)
+                    ? tourName.slice(0, -yearSuffix.length)
+                    : tourName).replace(/_/g, ' ').trim();
+                const title = `${placeName || tourName} — ${captureYear}`;
                 document.title = `${title} - StreetView Tour`;
                 document.getElementById('tour-title').innerText = title;
             }
@@ -142,6 +140,7 @@ function initViewer() {
             hfov: 100,
             sceneFadeDuration: 350,
             showControls: true,
+            disableKeyboardCtrl: true,
             keyboardZoom: false
         },
         scenes: scenes
@@ -654,7 +653,8 @@ function fadeTransitionOverlay() {
 function handleViewerLoad() {
     sceneLoading = false;
     viewerLoaded = true;
-    cameraRotation.lastFrameAt = performance.now();
+    syncCameraTargets();
+    lastCameraFrameAt = performance.now();
     fadeTransitionOverlay();
     drawMiniMap();
     if (isAutopilotPlaying && autopilotWaitingForSceneLoad) {
@@ -687,37 +687,44 @@ function animateCameraFrame(timestamp) {
     cameraFrame = null;
     if (!viewerLoaded) return;
 
-    let deltaYaw = 0;
-    let deltaPitch = 0;
+    const dt = Math.max(0, Math.min((timestamp - lastCameraFrameAt) / 1000, 0.05));
+    lastCameraFrameAt = timestamp;
     let deltaSway = 0;
-    let rotationSettled = false;
+    let currentYaw = viewer.getYaw();
+    let currentPitch = viewer.getPitch();
 
     if (cameraRotationActive) {
-        const rotationProgress = Math.min(1, (timestamp - cameraRotation.startedAt) / cameraRotation.duration);
-        const yawVelocity = getRotationVelocity(cameraRotation.startYaw, cameraRotation.targetYaw, rotationProgress);
-        const pitchVelocity = getRotationVelocity(cameraRotation.startPitch, cameraRotation.targetPitch, rotationProgress);
-        const deltaSeconds = Math.min((timestamp - cameraRotation.lastFrameAt) / 1000, 0.05);
-        cameraRotation.lastFrameAt = timestamp;
-        deltaYaw = yawVelocity * deltaSeconds;
-        deltaPitch = pitchVelocity * deltaSeconds;
-        rotationSettled = rotationProgress === 1 &&
-            cameraRotation.targetYaw === 0 && cameraRotation.targetPitch === 0;
+        const yawDirection = Number(heldKeys.has('ArrowRight') || heldKeys.has('d')) -
+            Number(heldKeys.has('ArrowLeft') || heldKeys.has('a'));
+        const pitchDirection = Number(heldKeys.has('ArrowUp')) - Number(heldKeys.has('ArrowDown'));
+        targetYaw = normalizeYaw(targetYaw + yawDirection * 75 * dt);
+        targetPitch = Math.max(-90, Math.min(90, targetPitch + pitchDirection * 75 * dt));
+
+        const yawDifference = normalizeYaw(targetYaw - currentYaw);
+        const pitchDifference = targetPitch - currentPitch;
+        if (heldKeys.size === 0 && Math.abs(yawDifference) < 0.02 && Math.abs(pitchDifference) < 0.02) {
+            currentYaw = targetYaw;
+            currentPitch = targetPitch;
+            cameraRotationActive = false;
+        } else {
+            const factor = 1 - Math.exp(-14 * dt);
+            currentYaw = normalizeYaw(currentYaw + yawDifference * factor);
+            currentPitch += pitchDifference * factor;
+        }
     }
 
     if (isAutopilotPlaying) {
         if (isSwayEnabled) {
             const swayAngle = getSwayAngle(timestamp);
-            const userSteering = isPointerSteering || rotatingKeys.size > 0 || cameraRotationActive;
+            const userSteering = isPointerSteering || heldKeys.size > 0 || cameraRotationActive;
             if (!userSteering) {
                 deltaSway = swayAngle - swayLastAngle;
             }
             swayLastAngle = swayAngle;
         }
 
-        const currentYaw = viewer.getYaw();
-        const currentPitch = viewer.getPitch();
-        viewer.setYaw(currentYaw + deltaYaw + deltaSway, false);
-        viewer.setPitch(Math.max(-90, Math.min(90, currentPitch + deltaPitch)), false);
+        viewer.setYaw(currentYaw + deltaSway, false);
+        viewer.setPitch(currentPitch, false);
 
         const progress = Math.min(1, (timestamp - autopilotStartedAt) / autopilotDuration);
         const hfov = autopilotStartHfov - AUTOPILOT_ZOOM_DEG * progress;
@@ -750,16 +757,10 @@ function animateCameraFrame(timestamp) {
                 return;
             }
         }
-    } else if (cameraRotationActive) {
-        viewer.setYaw(viewer.getYaw() + deltaYaw, false);
-        viewer.setPitch(Math.max(-90, Math.min(90, viewer.getPitch() + deltaPitch)), false);
+    } else if (cameraRotationActive || currentYaw !== viewer.getYaw() || currentPitch !== viewer.getPitch()) {
+        viewer.setYaw(currentYaw, false);
+        viewer.setPitch(currentPitch, false);
         drawMiniMap();
-    }
-
-    if (rotationSettled) {
-        cameraRotationActive = false;
-        cameraRotation.startYaw = 0;
-        cameraRotation.startPitch = 0;
     }
 
     requestCameraFrame();
@@ -795,14 +796,6 @@ function resetIdleTimer() {
     }, zenModeTimeoutMs);
 }
 
-function easeOutCubic(progress) {
-    return 1 - Math.pow(1 - progress, 3);
-}
-
-function getRotationVelocity(start, target, progress) {
-    return start + (target - start) * easeOutCubic(progress);
-}
-
 function getSwayAngle(timestamp) {
     const phase = ((timestamp - swayStartedAt) / swayPeriodMs) * Math.PI * 2;
     return Math.sin(phase) * swayAmplitude;
@@ -818,37 +811,22 @@ function toggleSway() {
     }
 }
 
-function smoothRotateCamera(deltaYaw, deltaPitch, duration = 320) {
+function syncCameraTargets() {
     if (!viewer) return;
-    if (cameraRotation.targetYaw === deltaYaw && cameraRotation.targetPitch === deltaPitch) return;
-
-    const now = performance.now();
-    const progress = Math.min(1, (now - cameraRotation.startedAt) / cameraRotation.duration);
-    const currentYawVelocity = getRotationVelocity(cameraRotation.startYaw, cameraRotation.targetYaw, progress);
-    const currentPitchVelocity = getRotationVelocity(cameraRotation.startPitch, cameraRotation.targetPitch, progress);
-
-    if (currentYawVelocity === deltaYaw && currentPitchVelocity === deltaPitch) return;
-
-    cameraRotation = {
-        startYaw: currentYawVelocity,
-        startPitch: currentPitchVelocity,
-        targetYaw: deltaYaw,
-        targetPitch: deltaPitch,
-        startedAt: now,
-        duration,
-        lastFrameAt: now
-    };
-
-    cameraRotationActive = true;
-    requestCameraFrame();
+    targetYaw = normalizeYaw(viewer.getYaw());
+    targetPitch = viewer.getPitch();
+    lastCameraFrameAt = performance.now();
+    cameraRotationActive = heldKeys.size > 0;
 }
 
-function updateCameraRotationFromKeys() {
-    const left = rotatingKeys.has('ArrowLeft') || rotatingKeys.has('a');
-    const right = rotatingKeys.has('ArrowRight') || rotatingKeys.has('d');
-    const up = rotatingKeys.has('ArrowUp');
-    const down = rotatingKeys.has('ArrowDown');
-    smoothRotateCamera((Number(right) - Number(left)) * 72, (Number(up) - Number(down)) * 60);
+function isCameraRotationKey(key) {
+    return ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'a', 'd'].includes(
+        key.length === 1 ? key.toLowerCase() : key
+    );
+}
+
+function getNormalizedKey(key) {
+    return key.length === 1 ? key.toLowerCase() : key;
 }
 
 function setupControls() {
@@ -907,21 +885,25 @@ function setupControls() {
             e.stopPropagation();
             stopAutopilot();
             goToStep(currentIndex - 1, false);
-        } else if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") {
+        } else if (isCameraRotationKey(e.key)) {
             e.preventDefault();
             e.stopPropagation();
-            rotatingKeys.add(e.key.length === 1 ? e.key.toLowerCase() : e.key);
-            updateCameraRotationFromKeys();
-        } else if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") {
-            e.preventDefault();
-            e.stopPropagation();
-            rotatingKeys.add(e.key.length === 1 ? e.key.toLowerCase() : e.key);
-            updateCameraRotationFromKeys();
-        } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-            e.preventDefault();
-            e.stopPropagation();
-            rotatingKeys.add(e.key);
-            updateCameraRotationFromKeys();
+            const key = getNormalizedKey(e.key);
+            if (!e.repeat) {
+                if (!cameraRotationActive) syncCameraTargets();
+                if (key === 'ArrowLeft' || key === 'a') {
+                    targetYaw = normalizeYaw(targetYaw - 7);
+                } else if (key === 'ArrowRight' || key === 'd') {
+                    targetYaw = normalizeYaw(targetYaw + 7);
+                } else if (key === 'ArrowUp') {
+                    targetPitch = Math.min(90, targetPitch + 5);
+                } else if (key === 'ArrowDown') {
+                    targetPitch = Math.max(-90, targetPitch - 5);
+                }
+            }
+            heldKeys.add(key);
+            cameraRotationActive = true;
+            requestCameraFrame();
         } else if (e.key === "Home") {
             e.preventDefault();
             e.stopPropagation();
@@ -944,24 +926,27 @@ function setupControls() {
     }, true);
 
     window.addEventListener('keyup', (e) => {
-        const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-        if (rotatingKeys.delete(key)) {
+        const key = getNormalizedKey(e.key);
+        if (heldKeys.delete(key)) {
             e.stopPropagation();
             resetIdleTimer();
-            updateCameraRotationFromKeys();
         }
     }, true);
 
     window.addEventListener('blur', () => {
-        if (rotatingKeys.size > 0) {
-            rotatingKeys.clear();
-            smoothRotateCamera(0, 0);
+        if (heldKeys.size > 0) {
+            heldKeys.clear();
+            requestCameraFrame();
         }
     });
 
     window.addEventListener('pointerdown', () => {
+        syncCameraTargets();
         isPointerSteering = true;
     }, { passive: true });
+
+    window.addEventListener('mousedown', syncCameraTargets, { passive: true });
+    window.addEventListener('touchstart', syncCameraTargets, { passive: true });
 
     ['pointerup', 'pointercancel', 'mouseup', 'touchend', 'touchcancel'].forEach(evt => {
         window.addEventListener(evt, () => {

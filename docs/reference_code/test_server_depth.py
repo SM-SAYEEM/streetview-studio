@@ -32,8 +32,8 @@ class DepthArchive(unittest.TestCase):
             roll=0.0,
             date=None,
             image_sizes=[
-                types.SimpleNamespace(x=8, y=4),
-                types.SimpleNamespace(x=16, y=8),
+                types.SimpleNamespace(x=(index + 1) * 8, y=(index + 1) * 4)
+                for index in range(6)
             ],
             source=None,
             uploader=None,
@@ -91,8 +91,8 @@ class DepthArchive(unittest.TestCase):
                     types.SimpleNamespace(
                         id="p1",
                         image_sizes=[
-                            types.SimpleNamespace(x=8, y=4),
-                            types.SimpleNamespace(x=16, y=8),
+                            types.SimpleNamespace(x=(index + 1) * 8, y=(index + 1) * 4)
+                            for index in range(6)
                         ],
                     )
                 ]
@@ -100,7 +100,7 @@ class DepthArchive(unittest.TestCase):
 
         self.assertEqual([call[1] for call in calls], [True, False])
         self.assertIs(calls[0][2], calls[1][2])
-        self.assertEqual(download_calls[0][2:], (1, 95))
+        self.assertEqual(download_calls[0][2:], (3, 95))
         make_copy.assert_called_once_with(
             os.path.join(self.tour_dir, "pano_001.jpg"),
             os.path.join(self.tour_dir, "view", "pano_001.jpg")
@@ -110,10 +110,10 @@ class DepthArchive(unittest.TestCase):
             np.testing.assert_array_equal(saved["depth"], self.depth_data)
         with open(os.path.join(self.tour_dir, "tour_data.json"), encoding="utf-8") as file:
             entry = json.load(file)[0]
-        self.assertEqual((entry["file"], entry["width"], entry["height"]), ("pano_001.jpg", 16, 8))
+        self.assertEqual((entry["file"], entry["width"], entry["height"]), ("pano_001.jpg", 32, 16))
         with open(os.path.join(self.tour_dir, "meta", "pano_001.json"), encoding="utf-8") as file:
             metadata = json.load(file)
-        self.assertEqual((metadata["width"], metadata["height"]), (16, 8))
+        self.assertEqual((metadata["width"], metadata["height"]), (32, 16))
         self.assertTrue(any("average image size: 2.0 MB" in message for message in progress_messages))
 
     def test_insufficient_free_space_stops_before_creating_tour(self):
@@ -471,6 +471,54 @@ class ScanTracing(unittest.TestCase):
         self.assertEqual((result, report["stop"], report["end_pano_found"]), ([], "no_start_pano", False))
 
 
+class HistoryRouteTracing(unittest.TestCase):
+    def test_via_legs_join_without_duplicate_ids_and_require_each_leg(self):
+        points = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 2.0)]
+        panos = {
+            name: types.SimpleNamespace(id=name, lat=index, lon=index, links=[])
+            for index, name in enumerate(("p0", "p1", "p2", "p3"))
+        }
+        calls = []
+
+        def reached_leg(start_lat, start_lon, end_lat, end_lon, report, **kwargs):
+            calls.append(((start_lat, start_lon), (end_lat, end_lon)))
+            index = len(calls) - 1
+            report.update(stop="reached", end_pano_found=True, destination_reached=True)
+            return [
+                panos[f"p{index}"],
+                panos[f"p{index + 1}"],
+            ]
+
+        status = server.jobs.idle_status()
+        with patch.object(server, "trace_road_panos", side_effect=reached_leg):
+            route, report = server.trace_history_route(
+                points, status, types.SimpleNamespace(is_set=lambda: False)
+            )
+        self.assertEqual(calls, list(zip(points, points[1:])))
+        self.assertEqual([pano.id for pano in route], ["p0", "p1", "p2", "p3"])
+        self.assertEqual(report["stop"], "reached")
+
+        calls.clear()
+
+        def failed_middle_leg(start_lat, start_lon, end_lat, end_lon, report, **kwargs):
+            calls.append(((start_lat, start_lon), (end_lat, end_lon)))
+            if len(calls) == 1:
+                report.update(stop="reached", end_pano_found=True, destination_reached=True)
+                return [panos["p0"], panos["p1"]]
+            report.update(stop="dead_end", end_pano_found=True, destination_reached=False)
+            return [panos["p1"], panos["p2"]]
+
+        with patch.object(server, "trace_road_panos", side_effect=failed_middle_leg):
+            route, report = server.trace_history_route(
+                points, status, types.SimpleNamespace(is_set=lambda: False)
+            )
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([pano.id for pano in route], ["p0", "p1", "p2"])
+        self.assertEqual(report["stop"], "dead_end")
+        self.assertFalse(report["end_pano_found"])
+        self.assertFalse(report["destination_reached"])
+
+
 class ScanValidation(unittest.TestCase):
     def post(self, path, payload):
         body = json.dumps(payload).encode("utf-8")
@@ -633,8 +681,11 @@ class HistoricalScan(unittest.TestCase):
                 response, code = self.post({
                     "name": "Test Place",
                     "start_link": "https://maps.google.com/maps/@0,0,3z",
-                    "end_link": "https://maps.google.com/maps/@0,1,3z",
-                    "via_links": ["https://maps.google.com/maps/@0,0.5,3z"],
+                    "end_link": "",
+                    "via_links": [
+                        "https://maps.google.com/maps/@0,0.25,3z",
+                        "https://maps.google.com/maps/@0,0.5,3z",
+                    ],
                     "note": "reference note",
                 })
                 self.assertEqual((response, code), ({"ok": True}, 200))
@@ -643,7 +694,7 @@ class HistoricalScan(unittest.TestCase):
                 started[0][2](status, types.SimpleNamespace(is_set=lambda: False))
 
             scan_id = status["result"]["scan_id"]
-            self.assertEqual(trace_calls, [(0.0, 0.0, 0.0, 0.5), (0.0, 0.5, 0.0, 1.0)])
+            self.assertEqual(trace_calls, [(0.0, 0.0, 0.0, 0.25), (0.0, 0.25, 0.0, 0.5)])
             result = server.get_history_scan_result(scan_id)
             self.assertEqual(result["name"], "Test Place")
             self.assertEqual(result["note"], "reference note")

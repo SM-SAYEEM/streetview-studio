@@ -5,6 +5,13 @@ const scanResult = document.getElementById('scan-result');
 const scanSummary = document.getElementById('scan-summary');
 const downloadLimit = document.getElementById('download-limit');
 const yearCards = document.getElementById('year-cards');
+const routePreviewCanvas = document.getElementById('route-preview-canvas');
+const routePreviewRotation = document.getElementById('route-preview-rotation');
+const routePreviewRotationValue = document.getElementById('route-preview-rotation-value');
+const routePreviewReset = document.getElementById('route-preview-reset');
+const routeGapList = document.getElementById('route-gap-list');
+const routePreviewSelection = document.getElementById('route-preview-selection');
+const viaPointLinks = document.getElementById('via-point-links');
 const yearSelectionSummary = document.getElementById('year-selection-summary');
 const btnDownloadYears = document.getElementById('btn-download-years');
 const historyDownloadResults = document.getElementById('history-download-results');
@@ -28,6 +35,8 @@ let statusPollTimer = null;
 let downloadWasActive = false;
 let activeDefaultZoomLevel = 5;
 let historyScanResult = null;
+let routePreviewView = { zoom: 1, panX: 0, panY: 0, rotation: 0 };
+let routePreviewDrag = null;
 let activeJob = false;
 let availableDiskBytes = null;
 let seenFinishedTours = new Set();
@@ -46,24 +55,85 @@ window.addEventListener('DOMContentLoaded', () => {
 });
 
 btnRefresh.addEventListener('click', loadTours);
+document.getElementById('btn-add-via').addEventListener('click', () => addViaPointRow());
+viaPointLinks.addEventListener('input', invalidateHistoryScan);
+viaPointLinks.addEventListener('click', event => {
+    const removeButton = event.target.closest('.btn-remove-via');
+    if (!removeButton) return;
+    removeButton.closest('.via-point-row').remove();
+    renumberViaPointRows();
+    invalidateHistoryScan();
+});
+window.addEventListener('resize', renderRoutePreview);
+routePreviewRotation.addEventListener('input', () => {
+    routePreviewView.rotation = Number(routePreviewRotation.value) * Math.PI / 180;
+    routePreviewRotationValue.value = `${routePreviewRotation.value}°`;
+    renderRoutePreview();
+});
+routePreviewReset.addEventListener('click', resetRoutePreviewView);
+routePreviewCanvas.addEventListener('wheel', event => {
+    if (!historyScanResult || !historyScanResult.route || historyScanResult.route.length === 0) return;
+    event.preventDefault();
+    const bounds = routePreviewCanvas.getBoundingClientRect();
+    const cursorX = event.clientX - bounds.left;
+    const cursorY = event.clientY - bounds.top;
+    const centerX = bounds.width / 2;
+    const centerY = bounds.height / 2;
+    const zoomFactor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+    const nextZoom = Math.max(0.5, Math.min(8, routePreviewView.zoom * zoomFactor));
+    const appliedFactor = nextZoom / routePreviewView.zoom;
+    routePreviewView.panX = cursorX - centerX -
+        appliedFactor * (cursorX - centerX - routePreviewView.panX);
+    routePreviewView.panY = cursorY - centerY -
+        appliedFactor * (cursorY - centerY - routePreviewView.panY);
+    routePreviewView.zoom = nextZoom;
+    renderRoutePreview();
+}, { passive: false });
+routePreviewCanvas.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    routePreviewDrag = {
+        pointerId: event.pointerId,
+        clientX: event.clientX,
+        clientY: event.clientY
+    };
+    routePreviewCanvas.setPointerCapture(event.pointerId);
+});
+routePreviewCanvas.addEventListener('pointermove', event => {
+    if (!routePreviewDrag || routePreviewDrag.pointerId !== event.pointerId) return;
+    routePreviewView.panX += event.clientX - routePreviewDrag.clientX;
+    routePreviewView.panY += event.clientY - routePreviewDrag.clientY;
+    routePreviewDrag.clientX = event.clientX;
+    routePreviewDrag.clientY = event.clientY;
+    renderRoutePreview();
+});
+const stopRoutePreviewDrag = event => {
+    if (routePreviewDrag && routePreviewDrag.pointerId === event.pointerId) {
+        routePreviewDrag = null;
+    }
+};
+routePreviewCanvas.addEventListener('pointerup', stopRoutePreviewDrag);
+routePreviewCanvas.addEventListener('pointercancel', stopRoutePreviewDrag);
+renumberViaPointRows();
 
 btnScan.addEventListener('click', async () => {
     const name = document.getElementById('tour-name').value.trim();
     const startLink = document.getElementById('start-link').value.trim();
-    const endLink = document.getElementById('end-link').value.trim();
+    const routeLinks = getHistoryRouteLinks();
 
     if (!name) {
         alert("Please enter an archive / place name.");
         return;
     }
-    if (!startLink || !endLink) {
-        alert("Please paste both Start and End Google Maps links.");
+    if (!startLink || !routeLinks.endLink) {
+        alert("Please paste a Start Google Maps link and either an End or Via Point link.");
         return;
     }
 
     btnScan.disabled = true;
     document.getElementById('start-link').disabled = true;
     document.getElementById('end-link').disabled = true;
+    document.getElementById('btn-add-via').disabled = true;
+    viaPointLinks.querySelectorAll('input, button').forEach(input => { input.disabled = true; });
     btnScan.innerText = "Scanning historical years...";
     historyScanResult = null;
     yearCards.replaceChildren();
@@ -82,7 +152,8 @@ btnScan.addEventListener('click', async () => {
             body: JSON.stringify({
                 name,
                 start_link: startLink,
-                end_link: endLink,
+                end_link: routeLinks.endLink,
+                via_links: routeLinks.viaLinks,
                 note: document.getElementById('route-note').value.trim()
             })
         });
@@ -101,6 +172,8 @@ btnScan.addEventListener('click', async () => {
         btnScan.disabled = false;
         document.getElementById('start-link').disabled = false;
         document.getElementById('end-link').disabled = false;
+        document.getElementById('btn-add-via').disabled = false;
+        viaPointLinks.querySelectorAll('input, button').forEach(input => { input.disabled = false; });
         btnScan.innerText = "1. Scan & Check Historical Years";
     }
 });
@@ -164,7 +237,7 @@ async function requestHistoryDownload(years, name, conflictMode) {
             years,
             name: archiveName,
             start_link: document.getElementById('start-link').value.trim(),
-            end_link: document.getElementById('end-link').value.trim(),
+            end_link: getHistoryRouteLinks().endLink,
             note: document.getElementById('route-note').value.trim()
         };
         if (mode) payload.conflict_mode = mode;
@@ -215,13 +288,64 @@ async function requestHistoryDownload(years, name, conflictMode) {
 document.getElementById('start-link').addEventListener('input', invalidateHistoryScan);
 document.getElementById('end-link').addEventListener('input', invalidateHistoryScan);
 
+function getHistoryRouteLinks() {
+    const viaLinks = Array.from(viaPointLinks.querySelectorAll('input.via-point-link'))
+        .map(input => input.value.trim())
+        .filter(Boolean);
+    let endLink = document.getElementById('end-link').value.trim();
+    if (!endLink && viaLinks.length > 0) {
+        endLink = viaLinks.pop();
+    }
+    return { endLink, viaLinks };
+}
+
+function resetRoutePreviewView() {
+    routePreviewView = { zoom: 1, panX: 0, panY: 0, rotation: 0 };
+    routePreviewRotation.value = '0';
+    routePreviewRotationValue.value = '0°';
+    renderRoutePreview();
+}
+
 function invalidateHistoryScan() {
     if (!historyScanResult) return;
     historyScanResult = null;
     yearCards.replaceChildren();
     scanSummary.replaceChildren();
+    routeGapList.replaceChildren();
+    routePreviewSelection.textContent = "The route preview will appear after the next scan.";
     scanResult.classList.add('hidden');
     updateYearDownloadControls();
+}
+
+function addViaPointRow(value = '') {
+    const row = document.createElement('div');
+    row.className = 'via-point-row';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'via-point-link';
+    input.placeholder = 'Paste a Google Maps Street View URL';
+    input.value = value;
+    row.appendChild(input);
+
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.className = 'btn secondary small btn-remove-via';
+    removeButton.textContent = 'Remove';
+    row.appendChild(removeButton);
+    viaPointLinks.appendChild(row);
+    renumberViaPointRows();
+    input.focus();
+}
+
+function renumberViaPointRows() {
+    viaPointLinks.querySelectorAll('.via-point-row').forEach((row, index) => {
+        const input = row.querySelector('input.via-point-link');
+        const number = index + 1;
+        input.placeholder = `Via point ${number} — paste a Google Maps Street View URL`;
+        input.setAttribute('aria-label', `Via point ${number} Google Maps Street View URL`);
+        row.querySelector('.btn-remove-via')
+            .setAttribute('aria-label', `Remove via point ${number}`);
+    });
 }
 
 async function readJsonResponse(response) {
@@ -364,9 +488,195 @@ function renderHistoryScan(result) {
         updateYearDownloadControls();
     }
     scanResult.classList.remove('hidden');
+    renderRoutePreview();
     progressText.innerText = result.message || "Historical scan complete.";
     progressPercent.innerText = "100%";
     progressFill.style.width = "100%";
+}
+
+function renderRoutePreview() {
+    if (!routePreviewCanvas) return;
+    const context = routePreviewCanvas.getContext('2d');
+    if (!context) return;
+    const pixelRatio = window.devicePixelRatio || 1;
+    const width = routePreviewCanvas.clientWidth || 900;
+    const height = routePreviewCanvas.clientHeight || 240;
+    const pixelWidth = Math.round(width * pixelRatio);
+    const pixelHeight = Math.round(height * pixelRatio);
+    if (routePreviewCanvas.width !== pixelWidth || routePreviewCanvas.height !== pixelHeight) {
+        routePreviewCanvas.width = pixelWidth;
+        routePreviewCanvas.height = pixelHeight;
+    }
+    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    routeGapList.replaceChildren();
+
+    const route = historyScanResult && Array.isArray(historyScanResult.route)
+        ? historyScanResult.route
+        : [];
+    if (route.length === 0) {
+        routePreviewSelection.textContent = "No route is available to preview.";
+        return;
+    }
+
+    const points = route.map((point, index) => ({
+        routeIndex: Number.isInteger(point.route_index) ? point.route_index : index,
+        lat: Number(point.lat),
+        lon: Number(point.lon)
+    })).filter(point => Number.isFinite(point.lat) && Number.isFinite(point.lon));
+    if (points.length === 0) {
+        routePreviewSelection.textContent = "No valid route coordinates are available to preview.";
+        return;
+    }
+
+    const padding = 28;
+    const bounds = points.reduce((current, point) => ({
+        minLon: Math.min(current.minLon, point.lon),
+        maxLon: Math.max(current.maxLon, point.lon),
+        minLat: Math.min(current.minLat, point.lat),
+        maxLat: Math.max(current.maxLat, point.lat)
+    }), {
+        minLon: points[0].lon,
+        maxLon: points[0].lon,
+        minLat: points[0].lat,
+        maxLat: points[0].lat
+    });
+    const { minLon, maxLon, minLat, maxLat } = bounds;
+    const spanX = Math.max(maxLon - minLon, 0.00001);
+    const spanY = Math.max(maxLat - minLat, 0.00001);
+    const scale = Math.min(
+        (width - padding * 2) / spanX,
+        (height - padding * 2) / spanY
+    );
+    const drawnWidth = spanX * scale;
+    const drawnHeight = spanY * scale;
+    const offsetX = (width - drawnWidth) / 2;
+    const offsetY = (height - drawnHeight) / 2;
+    const baseProject = point => ({
+        x: offsetX + (point.lon - minLon) * scale,
+        y: height - offsetY - (point.lat - minLat) * scale
+    });
+    const project = point => {
+        const base = baseProject(point);
+        const dx = base.x - width / 2;
+        const dy = base.y - height / 2;
+        const cosine = Math.cos(routePreviewView.rotation);
+        const sine = Math.sin(routePreviewView.rotation);
+        return {
+            x: width / 2 + routePreviewView.panX +
+                routePreviewView.zoom * (dx * cosine - dy * sine),
+            y: height / 2 + routePreviewView.panY +
+                routePreviewView.zoom * (dx * sine + dy * cosine)
+        };
+    };
+    const projected = new Map(points.map(point => [point.routeIndex, project(point)]));
+    const years = Array.isArray(historyScanResult.years) ? historyScanResult.years : [];
+    const selectedYears = getSelectedYears()
+        .map(year => years.find(item => Number(item.year) === year))
+        .filter(Boolean);
+
+    if (points.length > 1) {
+        context.beginPath();
+        points.forEach((point, index) => {
+            const position = project(point);
+            if (index === 0) context.moveTo(position.x, position.y);
+            else context.lineTo(position.x, position.y);
+        });
+        context.strokeStyle = '#60a5fa';
+        context.lineWidth = 3;
+        context.lineJoin = 'round';
+        context.lineCap = 'round';
+        context.stroke();
+    }
+
+    const labelTarget = Math.max(8, Math.min(80, Math.round(50 * routePreviewView.zoom)));
+    const labelStride = Math.max(1, Math.ceil(points.length / labelTarget));
+    points.forEach((point, index) => {
+        const position = project(point);
+        context.beginPath();
+        context.arc(position.x, position.y, points.length > 160 ? 1.8 : 2.7, 0, Math.PI * 2);
+        context.fillStyle = '#bfdbfe';
+        context.fill();
+        if (index > 0 && (index % labelStride === 0 || index === points.length - 1)) {
+            context.fillStyle = '#94a3b8';
+            context.font = '10px sans-serif';
+            context.fillText(String(index + 1), position.x + 4, position.y - 4);
+        }
+    });
+
+    selectedYears.forEach(year => {
+        (Array.isArray(year.large_gaps) ? year.large_gaps : []).forEach(gap => {
+            const from = projected.get(Number(gap.after_route_index));
+            const to = projected.get(Number(gap.before_route_index));
+            if (!from || !to || Number(gap.meters) <= 30) return;
+            context.beginPath();
+            context.setLineDash([6, 5]);
+            context.moveTo(from.x, from.y);
+            context.lineTo(to.x, to.y);
+            context.strokeStyle = '#fbbf24';
+            context.lineWidth = 2.5;
+            context.stroke();
+            context.setLineDash([]);
+
+            const item = document.createElement('li');
+            item.textContent =
+                `${year.year}: gap between route positions ${Number(gap.after_route_index) + 1} and ${Number(gap.before_route_index) + 1} — ${formatDistance(gap.meters)}`;
+            routeGapList.appendChild(item);
+        });
+
+        const missing = Array.isArray(year.missing_route_indices)
+            ? year.missing_route_indices
+            : [];
+        missing.forEach(index => {
+            const point = projected.get(Number(index));
+            if (!point) return;
+            context.beginPath();
+            context.arc(point.x, point.y, 5, 0, Math.PI * 2);
+            context.fillStyle = '#ef4444';
+            context.fill();
+            context.strokeStyle = '#fee2e2';
+            context.lineWidth = 1.5;
+            context.stroke();
+        });
+        if (missing.length > 0) {
+            const item = document.createElement('li');
+            item.textContent = `${year.year}: missing route positions ${formatPositions(missing)}`;
+            routeGapList.appendChild(item);
+        }
+    });
+
+    const start = project(points[0]);
+    context.beginPath();
+    context.arc(start.x, start.y, 7, 0, Math.PI * 2);
+    context.fillStyle = '#34d399';
+    context.fill();
+    context.strokeStyle = '#ecfdf5';
+    context.lineWidth = 2;
+    context.stroke();
+    context.fillStyle = '#ecfdf5';
+    context.font = 'bold 11px sans-serif';
+    context.fillText('Start', start.x + 9, start.y - 8);
+
+    const end = project(points[points.length - 1]);
+    context.beginPath();
+    context.arc(end.x, end.y, 7, 0, Math.PI * 2);
+    context.fillStyle = '#f97373';
+    context.fill();
+    context.strokeStyle = '#fff1f2';
+    context.lineWidth = 2;
+    context.stroke();
+    context.fillStyle = '#fff1f2';
+    context.fillText('End', end.x + 9, end.y - 8);
+
+    routePreviewSelection.textContent = selectedYears.length
+        ? `Showing missing positions and gaps for ${selectedYears.map(year => year.year).join(", ")}.`
+        : "Select a capture year to show missing positions and large gaps.";
+    if (selectedYears.length > 0 && routeGapList.childElementCount === 0) {
+        const item = document.createElement('li');
+        item.textContent = "No missing positions or gaps over 30 m in the selected year(s).";
+        item.className = 'route-gap-none';
+        routeGapList.appendChild(item);
+    }
 }
 
 function createYearCard(year, result) {
@@ -411,6 +721,7 @@ function createYearCard(year, result) {
     checkbox.addEventListener('change', () => {
         card.classList.toggle('year-selected', checkbox.checked);
         updateYearDownloadControls();
+        renderRoutePreview();
     });
 
     const content = document.createElement('div');

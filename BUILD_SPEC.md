@@ -597,7 +597,7 @@ It is optional for readers: legacy tours do not have it.
 
 ### Confidence and recovery
 
-#### Q1. Route preview and via points
+#### Q1. Route preview and via points [x]
 - Draw on a `<canvas>` from `route` (no map tiles, works offline): line, Start, End, ordered dots; for the selected year mark missing positions; draw jumps above 30 m dashed and list them.
 - If the route is wrong, the user can change the links or add **via links**: trace Start→Via→End leg by leg, drop repeated IDs; `reached` only if every leg is reached.
 
