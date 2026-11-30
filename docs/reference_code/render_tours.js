@@ -16,7 +16,11 @@ function renderTours(tours) {
     tours.forEach(t => {
         const card = el('div', 'tour-item');
         const meta = el('div', 'tour-meta');
-        meta.appendChild(el('h3', '', t.capture_year ? `${t.place_name || t.name} — ${t.capture_year}` : t.name));
+        const isYearTour = t.capture_year != null;
+        meta.appendChild(el('h3', '', isYearTour ? `${t.place_name || t.name} — ${t.capture_year}` : t.name));
+        if (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') {
+            meta.appendChild(el('span', 'tour-state-badge', 'Incomplete'));
+        }
 
         const stats = el('div', 'tour-stats');
         [['Images', t.count], ['Size', `${t.size_mb} MB`]].forEach(([label, value]) => {
@@ -44,7 +48,7 @@ function renderTours(tours) {
             return node;
         };
         button('Open Viewer', 'primary', () => openViewer(t.name));
-        if (!t.capture_year) button('Extend (+)', 'secondary', () => extendTour(t.name));   // card H5
+        if (!isYearTour) button('Extend (+)', 'secondary', () => extendTour(t.name));   // card H5
         const trim = button('Trim (-)', 'secondary', () => openTrimModal(t.name, t.count));
         if (t.count <= 1) {
             trim.disabled = true;

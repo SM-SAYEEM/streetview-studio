@@ -481,6 +481,9 @@ class ScanValidation(unittest.TestCase):
             rfile=io.BytesIO(body),
             send_json=lambda data, code=200: setattr(handler, "response", (data, code)),
         )
+        handler.reject_year_tour_extension = (
+            lambda name: server.StudioHandler.reject_year_tour_extension(handler, name)
+        )
         server.StudioHandler.do_POST(handler)
         return handler.response
 

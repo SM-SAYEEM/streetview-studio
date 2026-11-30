@@ -580,13 +580,13 @@ It is optional for readers: legacy tours do not have it.
 **Progress:** per year (`status.result.years["2022"] = {total, done, unavailable, failed, skipped, folder}`) plus overall counts. Refresh the tour list after each year. At the end show per year: counts, location, **Open in Viewer**.
 **Done when:** two selected years produce two independent folders with no shared or swapped images; existing folders are untouched; each opens in the viewer offline.
 
-#### H5. Protect year tours
+#### H5. Protect year tours [x]
 - A tour with `tour_info.json` `capture_year` (or entries with `capture_year`): refuse Extend and Prepend on the server (400) and hide the button. They follow **current** imagery and would mix years.
 - After Trim, update `positions_covered`, `missing_route_indices`, the plan item, and set `"trimmed": true`.
 
 **Done when:** a direct API call cannot extend a year tour.
 
-#### H6. Show the year
+#### H6. Show the year [x]
 - `/api/tours` adds `capture_year`, `place_name`, `state` from `tour_info.json` when present (ignore read errors).
 - Card title "Place — 2022" (done in `render_tours.js`); show Incomplete when so.
 - Viewer title adds the year from `tourData[0].capture_year`; the step counter may show `capture_date`.

@@ -1,0 +1,165 @@
+import io
+import json
+import os
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+import server
+
+
+YEAR_ERROR = (
+    "Cannot extend or prepend a year-specific historical tour because it would mix capture years."
+)
+
+
+def tour_handler(path, payload):
+    body = json.dumps(payload).encode("utf-8")
+    responses = []
+    handler = types.SimpleNamespace(
+        path=path,
+        headers={"Content-Length": str(len(body)), "Content-Type": "application/json"},
+        request_allowed=lambda: True,
+        rfile=io.BytesIO(body),
+        send_json=lambda data, code=200: responses.append((data, code)),
+    )
+    handler.reject_year_tour_extension = (
+        lambda name: server.StudioHandler.reject_year_tour_extension(handler, name)
+    )
+    return handler, responses
+
+
+class HistoricalTours(unittest.TestCase):
+    def setUp(self):
+        self.tours_dir = tempfile.mkdtemp()
+
+    def test_extend_and_prepend_reject_year_specific_tours(self):
+        for endpoint in ("/api/extend", "/api/prepend"):
+            for source in ("tour_info", "tour_data"):
+                with self.subTest(endpoint=endpoint, source=source):
+                    folder = os.path.join(self.tours_dir, f"{endpoint.rsplit('/', 1)[-1]}_{source}")
+                    os.makedirs(folder, exist_ok=True)
+                    entry = {
+                        "id": "pano-id",
+                        "file": "pano_001.jpg",
+                        "lat": 23.0,
+                        "lon": 90.0,
+                        "heading": 0.0,
+                        "links": [],
+                    }
+                    if source == "tour_data":
+                        entry["capture_year"] = 2022
+                    with open(os.path.join(folder, "tour_data.json"), "w", encoding="utf-8") as file:
+                        json.dump([entry], file)
+                    if source == "tour_info":
+                        with open(os.path.join(folder, "tour_info.json"), "w", encoding="utf-8") as file:
+                            json.dump({"capture_year": 2022}, file)
+
+                    name = os.path.basename(folder)
+                    handler, responses = tour_handler(endpoint, {"name": name})
+                    with patch.object(server, "TOURS_DIR", self.tours_dir), \
+                            patch.object(server.jobs, "start_job") as start_job:
+                        server.StudioHandler.do_POST(handler)
+
+                    self.assertEqual(responses[0][1], 400)
+                    self.assertEqual(responses[0][0]["error"], YEAR_ERROR)
+                    start_job.assert_not_called()
+
+    def test_trim_updates_year_metadata_and_skips_trimmed_plan_item(self):
+        folder = os.path.join(self.tours_dir, "Place__2022")
+        os.makedirs(folder)
+        entries = [
+            {
+                "id": f"pano-{index}",
+                "file": f"pano_{index + 1:03d}.jpg",
+                "lat": 23.0,
+                "lon": 90.0,
+                "heading": 0.0,
+                "links": [],
+                "capture_year": 2022,
+                "route_index": index,
+            }
+            for index in range(2)
+        ]
+        for entry in entries:
+            with open(os.path.join(folder, entry["file"]), "wb") as file:
+                file.write(b"image")
+        with open(os.path.join(folder, "tour_data.json"), "w", encoding="utf-8") as file:
+            json.dump(entries, file)
+        tour_info = {
+            "capture_year": 2022,
+            "state": "complete",
+            "positions_covered": 2,
+            "missing_route_indices": [],
+            "plan": [
+                {
+                    "id": entry["id"],
+                    "route_index": entry["route_index"],
+                    "file": entry["file"],
+                    "status": "done",
+                }
+                for entry in entries
+            ],
+        }
+        with open(os.path.join(folder, "tour_info.json"), "w", encoding="utf-8") as file:
+            json.dump(tour_info, file)
+
+        responses = []
+        handler = types.SimpleNamespace(
+            send_json=lambda data, code=200: responses.append((data, code))
+        )
+        with patch.object(server, "TOURS_DIR", self.tours_dir):
+            server.StudioHandler._trim_tour_locked(
+                handler, {"name": "Place__2022"}, "first"
+            )
+
+        self.assertEqual(responses[0][1], 200)
+        with open(os.path.join(folder, "tour_info.json"), encoding="utf-8") as file:
+            updated_info = json.load(file)
+        self.assertEqual(updated_info["positions_covered"], 1)
+        self.assertEqual(updated_info["missing_route_indices"], [0])
+        self.assertEqual(updated_info["plan"][0]["status"], "trimmed")
+        self.assertEqual(updated_info["state"], "incomplete")
+        self.assertTrue(updated_info["trimmed"])
+        server.validate_resumable_history_plan(updated_info["plan"])
+        self.assertEqual(updated_info["plan"][0]["status"], "trimmed")
+        with open(os.path.join(folder, "tour_data.json"), encoding="utf-8") as file:
+            self.assertEqual(len(json.load(file)), 1)
+
+    def test_tours_endpoint_adds_year_fields_and_ignores_bad_tour_info(self):
+        historical = os.path.join(self.tours_dir, "Place__2022")
+        legacy = os.path.join(self.tours_dir, "Legacy")
+        os.makedirs(historical)
+        os.makedirs(legacy)
+        entry = {"id": "pano", "file": "pano.jpg", "lat": 23.0, "lon": 90.0}
+        for folder in (historical, legacy):
+            with open(os.path.join(folder, "tour_data.json"), "w", encoding="utf-8") as file:
+                json.dump([entry], file)
+        with open(os.path.join(historical, "tour_info.json"), "w", encoding="utf-8") as file:
+            json.dump({
+                "capture_year": 2022,
+                "place_name": "Place",
+                "state": "incomplete",
+            }, file)
+        with open(os.path.join(legacy, "tour_info.json"), "w", encoding="utf-8") as file:
+            file.write("{")
+
+        responses = []
+        handler = types.SimpleNamespace(
+            path="/api/tours",
+            request_allowed=lambda: True,
+            send_json=lambda data, code=200: responses.append((data, code)),
+        )
+        with patch.object(server, "TOURS_DIR", self.tours_dir):
+            server.StudioHandler.do_GET(handler)
+
+        tours = {tour["name"]: tour for tour in responses[0][0]["tours"]}
+        self.assertEqual(tours["Place__2022"]["capture_year"], 2022)
+        self.assertEqual(tours["Place__2022"]["place_name"], "Place")
+        self.assertEqual(tours["Place__2022"]["state"], "incomplete")
+        self.assertNotIn("capture_year", tours["Legacy"])
+
+
+if __name__ == "__main__":
+    unittest.main()

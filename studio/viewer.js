@@ -83,6 +83,12 @@ function loadTourData() {
         .then(res => res.json())
         .then(data => {
             tourData = data;
+            const captureYear = tourData[0] && tourData[0].capture_year;
+            if (captureYear != null) {
+                const title = `${tourName} — ${captureYear}`;
+                document.title = `${title} - StreetView Tour`;
+                document.getElementById('tour-title').innerText = title;
+            }
             hasViewCopies = tourData.some(item => Boolean(item.view_file));
             resizeRouteMap();
             initViewer();
@@ -266,7 +272,11 @@ function buildMinimap() {
 
 function updateUI(idx) {
     const total = tourData.length;
-    document.getElementById('step-counter').innerText = `Point ${idx + 1} / ${total}`;
+    const counter = `Point ${idx + 1} / ${total}`;
+    const captureDate = tourData[idx] && tourData[idx].capture_date;
+    document.getElementById('step-counter').innerText = captureDate
+        ? `${counter} • ${captureDate}`
+        : counter;
 
     document.getElementById('btn-prev').disabled = (idx === 0);
     document.getElementById('btn-next').disabled = (idx === total - 1);

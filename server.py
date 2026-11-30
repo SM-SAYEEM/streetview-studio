@@ -220,6 +220,20 @@ def is_year_tour(tour_info, tour_data):
         for entry in tour_data
     )
 
+def is_year_tour_folder(tour_path):
+    tour_info = load_tour_info(tour_path)
+    if tour_info.get("capture_year") is not None:
+        return True
+    json_file = os.path.join(tour_path, "tour_data.json")
+    if os.path.isfile(json_file):
+        with open(json_file, "r", encoding="utf-8") as data_file:
+            tour_data = json.load(data_file)
+        if not isinstance(tour_data, list):
+            raise ValueError("Tour data must be a JSON list.")
+    else:
+        tour_data = []
+    return is_year_tour(tour_info, tour_data)
+
 def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_bearing=None,
                      max_limit=150, skip_ids=None, report=None, session=None, cancel=None):
     """Trace linked panoramas and optionally report why traversal stopped."""
@@ -589,7 +603,7 @@ def stored_capture_year(date_value):
 def validate_resumable_history_plan(plan):
     seen_indices = set()
     seen_ids = set()
-    allowed_states = {"pending", "done", "unavailable", "failed", "year_mismatch"}
+    allowed_states = {"pending", "done", "unavailable", "failed", "year_mismatch", "trimmed"}
     for item in plan:
         if not isinstance(item, dict):
             raise ValueError("Saved historical plan contains an invalid entry.")
@@ -749,6 +763,15 @@ def history_download_worker(status, cancel, scan_result, place_name, selected_ye
         for plan_item in plan:
             if cancel.is_set():
                 break
+            if plan_item.get("status") == "trimmed":
+                year_progress["skipped"] += 1
+                completed_items += 1
+                update_history_download_progress(
+                    status, year, year_progress, completed_items,
+                    f"{year}: keeping trimmed {plan_item['file']}.",
+                    "skipped"
+                )
+                continue
             if plan_item.get("status") == "done":
                 existing_entry = next(
                     (entry for entry in tour_data
@@ -1153,6 +1176,28 @@ class StudioHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def reject_year_tour_extension(self, tour_name):
+        try:
+            tour_path = safe_tour_path(tour_name)
+        except ValueError:
+            self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+            return True
+        try:
+            year_tour = is_year_tour_folder(tour_path)
+        except (OSError, ValueError) as error:
+            self.send_json({
+                "ok": False,
+                "error": f"Could not inspect tour: {str(error)}"
+            }, 500)
+            return True
+        if year_tour:
+            self.send_json({
+                "ok": False,
+                "error": "Cannot extend or prepend a year-specific historical tour because it would mix capture years."
+            }, 400)
+            return True
+        return False
+
     def log_message(self, format, *args):
         pass
 
@@ -1185,6 +1230,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if not isinstance(tour_data, list) or len(tour_data) <= 1:
             return self.send_json({"ok": False, "error": "Cannot trim an image. Tours must keep at least one image."}, 400)
 
+        try:
+            tour_info = load_tour_info(t_path)
+        except (json.JSONDecodeError, OSError, ValueError) as e:
+            return self.send_json({"ok": False, "error": f"Could not read tour info: {str(e)}"}, 500)
+        year_tour = is_year_tour(tour_info, tour_data)
+
         removed_entry = tour_data[0] if side == "first" else tour_data[-1]
         filename = removed_entry.get("file") if isinstance(removed_entry, dict) else None
         if not filename or os.path.basename(filename) != filename:
@@ -1195,21 +1246,94 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return self.send_json({"ok": False, "error": f"Selected panorama file not found: {filename}"}, 404)
 
         reduced_data = tour_data[1:] if side == "first" else tour_data[:-1]
+        updated_tour_info = None
+        if year_tour:
+            updated_tour_info = copy.deepcopy(tour_info)
+            route_index = removed_entry.get("route_index") if isinstance(removed_entry, dict) else None
+            pano_id = removed_entry.get("id") if isinstance(removed_entry, dict) else None
+            if isinstance(updated_tour_info.get("plan"), list):
+                for item in updated_tour_info["plan"]:
+                    if not isinstance(item, dict):
+                        continue
+                    if ((pano_id is not None and item.get("id") == pano_id)
+                            or (isinstance(route_index, int) and not isinstance(route_index, bool)
+                                and item.get("route_index") == route_index)):
+                        item["status"] = "trimmed"
+                        item["error"] = "Removed by Trim."
+
+            missing_indices = updated_tour_info.get("missing_route_indices")
+            if not isinstance(missing_indices, list):
+                missing_indices = []
+            missing_indices = {
+                index for index in missing_indices
+                if isinstance(index, int) and not isinstance(index, bool)
+            }
+            if isinstance(route_index, int) and not isinstance(route_index, bool):
+                missing_indices.add(route_index)
+            updated_tour_info["missing_route_indices"] = sorted(missing_indices)
+
+            covered_indices = {
+                entry.get("route_index") for entry in reduced_data
+                if isinstance(entry, dict)
+                and isinstance(entry.get("route_index"), int)
+                and not isinstance(entry.get("route_index"), bool)
+            }
+            all_entries_indexed = all(
+                isinstance(entry, dict)
+                and isinstance(entry.get("route_index"), int)
+                and not isinstance(entry.get("route_index"), bool)
+                for entry in reduced_data
+            )
+            updated_tour_info["positions_covered"] = (
+                len(covered_indices) if all_entries_indexed else len(reduced_data)
+            )
+            updated_tour_info["trimmed"] = True
+            updated_tour_info["state"] = "incomplete"
+
         try:
             write_json_atomic(json_file, reduced_data)
+            if updated_tour_info is not None:
+                write_json_atomic(
+                    os.path.join(t_path, "tour_info.json"), updated_tour_info
+                )
         except OSError as e:
+            rollback_errors = []
+            try:
+                write_json_atomic(json_file, tour_data)
+            except OSError as restore_error:
+                rollback_errors.append(f"tour data rollback failed: {str(restore_error)}")
+            if updated_tour_info is not None:
+                try:
+                    write_json_atomic(os.path.join(t_path, "tour_info.json"), tour_info)
+                except OSError as restore_error:
+                    rollback_errors.append(f"tour info rollback failed: {str(restore_error)}")
             if os.path.exists(json_file + ".part"):
-                os.remove(json_file + ".part")
-            return self.send_json({"ok": False, "error": f"Could not update tour data: {str(e)}"}, 500)
+                try:
+                    os.remove(json_file + ".part")
+                except OSError as cleanup_error:
+                    rollback_errors.append(f"temporary-file cleanup failed: {str(cleanup_error)}")
+            error = f"Could not update tour data or info: {str(e)}"
+            if rollback_errors:
+                error += "; " + "; ".join(rollback_errors)
+            return self.send_json({"ok": False, "error": error}, 500)
 
         try:
             os.remove(filepath)
         except OSError as e:
+            restore_errors = []
             try:
                 write_json_atomic(json_file, tour_data)
-            except OSError:
-                pass
-            return self.send_json({"ok": False, "error": f"Could not delete the selected panorama: {str(e)}"}, 500)
+            except OSError as restore_error:
+                restore_errors.append(f"tour data rollback failed: {str(restore_error)}")
+            if updated_tour_info is not None:
+                try:
+                    write_json_atomic(os.path.join(t_path, "tour_info.json"), tour_info)
+                except OSError as restore_error:
+                    restore_errors.append(f"tour info rollback failed: {str(restore_error)}")
+            error = f"Could not delete the selected panorama: {str(e)}"
+            if restore_errors:
+                error += "; " + "; ".join(restore_errors)
+            return self.send_json({"ok": False, "error": error}, 500)
 
         sidecar_errors = []
         sidecars = (
@@ -1285,7 +1409,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                             for root, _, filenames in os.walk(t_path)
                             for filename in filenames
                         )
-                        tours.append({
+                        tour = {
                             "name": name,
                             "count": len(data),
                             "size_mb": round(size_bytes / (1024 * 1024), 1),
@@ -1295,7 +1419,15 @@ class StudioHandler(SimpleHTTPRequestHandler):
                             "end_lon": data[-1]["lon"] if data else None,
                             "has_view_copies": has_view_copies,
                             "needs_view_copies": needs_view_copies
-                        })
+                        }
+                        try:
+                            tour_info = load_tour_info(t_path)
+                        except (OSError, ValueError):
+                            tour_info = {}
+                        for field in ("capture_year", "place_name", "state"):
+                            if field in tour_info:
+                                tour[field] = tour_info[field]
+                        tours.append(tour)
                     except Exception:
                         pass
             self.send_json({"tours": tours})
@@ -1705,6 +1837,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         elif parsed.path == "/api/extend":
             tour_name = payload.get("name", "")
+            if self.reject_year_tour_extension(tour_name):
+                return
             try:
                 extra_count = int(payload.get("extra", 20))
             except (TypeError, ValueError):
@@ -1724,7 +1858,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     raise FileNotFoundError("Tour not found.")
                 with open(json_file, "r", encoding="utf-8") as f:
                     existing_data = json.load(f)
-                if not isinstance(existing_data, list) or not existing_data:
+                if not isinstance(existing_data, list):
+                    raise ValueError("Tour data must be a JSON list.")
+                if is_year_tour(load_tour_info(tour_path), existing_data):
+                    raise ValueError(
+                        "Cannot extend or prepend a year-specific historical tour because it would mix capture years."
+                    )
+                if not existing_data:
                     raise ValueError("Tour has no ending panorama to extend from.")
 
                 last = existing_data[-1]
@@ -1763,6 +1903,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         elif parsed.path == "/api/prepend":
             tour_name = payload.get("name", "")
+            if self.reject_year_tour_extension(tour_name):
+                return
             try:
                 extra_count = int(payload.get("extra", 20))
             except (TypeError, ValueError):
@@ -1782,7 +1924,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     raise FileNotFoundError("Tour not found.")
                 with open(json_file, "r", encoding="utf-8") as f:
                     existing_data = json.load(f)
-                if not isinstance(existing_data, list) or not existing_data:
+                if not isinstance(existing_data, list):
+                    raise ValueError("Tour data must be a JSON list.")
+                if is_year_tour(load_tour_info(tour_path), existing_data):
+                    raise ValueError(
+                        "Cannot extend or prepend a year-specific historical tour because it would mix capture years."
+                    )
+                if not existing_data:
                     raise ValueError("Tour has no starting panorama to prepend from.")
 
                 first = existing_data[0]
