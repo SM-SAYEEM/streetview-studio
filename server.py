@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import copy
 import math
 import errno
 import shutil
@@ -22,6 +23,7 @@ from download_one import download_one
 import inventory
 from helpers import (
     TimeoutSession,
+    date_fields,
     extract_coords,
     pano_record,
     save_depth,
@@ -499,6 +501,418 @@ def history_scan_worker(status, cancel, name, note, points):
     )
 
 
+def build_history_tour_info(scan_result, year_data, capture_year, place_name, folder,
+                            start_link, end_link, note, plan):
+    route = scan_result["route"]
+    return {
+        "schema_version": 1,
+        "streetlevel_version": "0.13.0",
+        "scan_id": scan_result["scan_id"],
+        "place_name": place_name,
+        "note": note,
+        "capture_year": capture_year,
+        "start": {
+            "lat": route[0]["lat"],
+            "lon": route[0]["lon"],
+            "link": start_link
+        },
+        "end": {
+            "lat": route[-1]["lat"],
+            "lon": route[-1]["lon"],
+            "link": end_link
+        },
+        "scanned_at": scan_result.get("created_at"),
+        "scan_stop_reason": scan_result.get("stop_reason"),
+        "destination_reached": scan_result.get("destination_reached") is True,
+        "route": route,
+        "positions_total": year_data.get("positions_total", scan_result.get("positions_total", len(route))),
+        "positions_covered": year_data.get("positions_covered", len(plan)),
+        "missing_route_indices": year_data.get("missing_route_indices", []),
+        "large_gaps": year_data.get("large_gaps", []),
+        "alternates": year_data.get("alternates", []),
+        "quality": {"zoom": 5, "jpeg_quality": 95},
+        "plan": plan,
+        "state": "downloading",
+        "folder": folder
+    }
+
+
+def history_year_plan(year_data, positions_total=None):
+    sequence = year_data.get("sequence")
+    if not isinstance(sequence, list) or not sequence:
+        raise ValueError(f"No downloadable captures were found for {year_data.get('year')}.")
+    plan = []
+    seen_indices = set()
+    seen_ids = set()
+    for capture in sequence:
+        if not isinstance(capture, dict):
+            raise ValueError("The scan contains an invalid historical capture.")
+        pano_id = capture.get("id")
+        route_index = capture.get("route_index")
+        if not isinstance(pano_id, str) or not pano_id:
+            raise ValueError("The scan contains a capture with an invalid panorama ID.")
+        if (not isinstance(route_index, int) or isinstance(route_index, bool)
+                or route_index < 0):
+            raise ValueError(f"The scan contains an invalid route index for {pano_id}.")
+        if positions_total is not None and route_index >= positions_total:
+            raise ValueError(f"The scan contains an out-of-route index for {pano_id}.")
+        if route_index in seen_indices or pano_id in seen_ids:
+            raise ValueError("The scan contains duplicate historical captures.")
+        seen_indices.add(route_index)
+        seen_ids.add(pano_id)
+        plan.append({
+            "route_index": route_index,
+            "id": pano_id,
+            "file": f"pano_{route_index + 1:03d}.jpg",
+            "month": capture.get("month"),
+            "status": "pending",
+            "error": None
+        })
+    return sorted(plan, key=lambda item: item["route_index"])
+
+
+def stored_capture_year(date_value):
+    if date_value is None:
+        return None
+    if isinstance(date_value, str):
+        match = re.match(r"\s*(\d{4})(?:-\d{1,2})?(?:-\d{1,2})?\s*$", date_value)
+        if not match:
+            return None
+        try:
+            return int(match.group(1))
+        except ValueError:
+            return None
+    year = getattr(date_value, "year", None)
+    return year if isinstance(year, int) and not isinstance(year, bool) else None
+
+
+def validate_resumable_history_plan(plan):
+    seen_indices = set()
+    seen_ids = set()
+    allowed_states = {"pending", "done", "unavailable", "failed", "year_mismatch"}
+    for item in plan:
+        if not isinstance(item, dict):
+            raise ValueError("Saved historical plan contains an invalid entry.")
+        pano_id = item.get("id")
+        route_index = item.get("route_index")
+        if (not isinstance(pano_id, str) or not pano_id
+                or not isinstance(route_index, int) or isinstance(route_index, bool)
+                or route_index < 0):
+            raise ValueError("Saved historical plan has invalid or duplicate capture details.")
+        expected_file = f"pano_{route_index + 1:03d}.jpg"
+        if (route_index in seen_indices or pano_id in seen_ids
+                or item.get("file") != expected_file):
+            raise ValueError("Saved historical plan has invalid or duplicate capture details.")
+        if item.get("status") not in allowed_states:
+            item["status"] = "pending"
+        seen_indices.add(route_index)
+        seen_ids.add(pano_id)
+
+
+def validate_resumable_history_data(tour_data, plan, capture_year):
+    planned = {item["id"]: item for item in plan}
+    seen_ids = set()
+    for entry in tour_data:
+        if not isinstance(entry, dict):
+            raise ValueError("Existing tour data contains an invalid entry.")
+        pano_id = entry.get("id")
+        planned_item = planned.get(pano_id)
+        if planned_item is None or pano_id in seen_ids:
+            raise ValueError("Existing tour data does not match the saved year plan.")
+        if (entry.get("file") != planned_item["file"]
+                or entry.get("route_index") != planned_item["route_index"]
+                or entry.get("capture_year") not in (None, capture_year)):
+            raise ValueError("Existing tour data conflicts with the saved capture year.")
+        seen_ids.add(pano_id)
+
+
+def backup_history_folder(folder_path):
+    timestamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+    base = folder_path + "__old_" + timestamp
+    backup_path = base
+    suffix = 1
+    while os.path.lexists(backup_path):
+        backup_path = f"{base}_{suffix}"
+        suffix += 1
+    os.rename(folder_path, backup_path)
+    return os.path.basename(backup_path)
+
+
+def update_history_download_progress(status, year, year_progress, current, message,
+                                     count_name=None):
+    with jobs.JOB_LOCK:
+        status["current"] = current
+        status["message"] = message
+        if count_name:
+            status["counts"][count_name] += 1
+        status["result"]["years"][str(year)] = dict(year_progress)
+
+
+def history_download_worker(status, cancel, scan_result, place_name, selected_years,
+                            folders, conflict_mode, start_link, end_link, note):
+    year_specs = []
+    estimated_mb = 0.0
+    for year_data in selected_years:
+        year = year_data["year"]
+        folder = folders[str(year)]
+        if conflict_mode == "resume" and os.path.isdir(folder):
+            info = load_tour_info(folder)
+            plan = info.get("plan")
+            if not isinstance(plan, list):
+                raise ValueError(f"Cannot resume {os.path.basename(folder)}: its plan is missing.")
+            if info.get("capture_year") != year or info.get("state") == "complete":
+                raise ValueError(f"Cannot resume {os.path.basename(folder)}.")
+            plan = copy.deepcopy(plan)
+            validate_resumable_history_plan(plan)
+            year_info = info
+        else:
+            plan = history_year_plan(year_data)
+            year_info = build_history_tour_info(
+                scan_result, year_data, year, place_name, os.path.basename(folder),
+                start_link, end_link, note, plan
+            )
+        total = len(plan)
+        year_progress = {
+            "total": total,
+            "done": 0,
+            "unavailable": 0,
+            "failed": 0,
+            "skipped": 0,
+            "folder": os.path.basename(folder),
+            "start": dict(scan_result["route"][0]),
+            "end": dict(scan_result["route"][-1]),
+            "state": "queued"
+        }
+        year_specs.append((year_data, year, folder, year_info, plan, year_progress))
+        estimated_mb += max(0.0, float(year_data.get("est_mb") or 0))
+
+    required_bytes = math.ceil(estimated_mb * MEBIBYTE * DISK_SPACE_SAFETY_FACTOR)
+    free_bytes = shutil.disk_usage(TOURS_DIR).free
+    if free_bytes < required_bytes:
+        raise RuntimeError(
+            f"Not enough disk space: {free_bytes / MEBIBYTE:.1f} MB free; "
+            f"{required_bytes / MEBIBYTE:.1f} MB required (including 10% safety margin)."
+        )
+
+    if conflict_mode == "redo_backup":
+        for _, _, folder, _, _, _ in year_specs:
+            if os.path.lexists(folder):
+                backup_name = backup_history_folder(folder)
+                update_job_status(
+                    status,
+                    message=f"Backed up existing archive as {backup_name}."
+                )
+
+    total_items = sum(spec[5]["total"] for spec in year_specs)
+    result_years = {
+        str(year): dict(progress)
+        for _, year, _, _, _, progress in year_specs
+    }
+    update_job_status(
+        status,
+        total=total_items,
+        current=0,
+        result={"scan_id": scan_result["scan_id"], "years": result_years},
+        message="Preparing historical year downloads..."
+    )
+    completed_items = 0
+
+    for year_data, year, folder, year_info, plan, year_progress in year_specs:
+        if cancel.is_set():
+            year_progress["state"] = "cancelled"
+            update_history_download_progress(
+                status, year, year_progress, completed_items,
+                f"Cancelled before starting {year}."
+            )
+            continue
+
+        if conflict_mode != "resume" or not os.path.isdir(folder):
+            os.makedirs(folder, exist_ok=False)
+            tour_data = []
+            year_info["plan"] = plan
+            year_info["state"] = "downloading"
+            write_json_atomic(os.path.join(folder, "tour_info.json"), year_info)
+        else:
+            data_path = os.path.join(folder, "tour_data.json")
+            if os.path.isfile(data_path):
+                with open(data_path, "r", encoding="utf-8") as data_file:
+                    tour_data = json.load(data_file)
+                if not isinstance(tour_data, list):
+                    raise ValueError(f"Cannot resume {os.path.basename(folder)}: tour_data.json is not a list.")
+                validate_resumable_history_data(tour_data, plan, year)
+            else:
+                tour_data = []
+            year_info["state"] = "downloading"
+            year_info["plan"] = plan
+            write_json_atomic(os.path.join(folder, "tour_info.json"), year_info)
+
+        for plan_item in plan:
+            if cancel.is_set():
+                break
+            if plan_item.get("status") == "done":
+                existing_entry = next(
+                    (entry for entry in tour_data
+                     if isinstance(entry, dict) and entry.get("id") == plan_item.get("id")),
+                    None
+                )
+                if existing_entry and tour_file_exists(folder, existing_entry.get("file")):
+                    year_progress["done"] += 1
+                    completed_items += 1
+                    update_history_download_progress(
+                        status, year, year_progress, completed_items,
+                        f"{year}: keeping completed {plan_item['file']}.",
+                        "done"
+                    )
+                    continue
+                plan_item["status"] = "pending"
+
+            pano_id = plan_item["id"]
+            filename = plan_item["file"]
+            filepath = os.path.join(folder, filename)
+            outcome = "failed"
+            error_message = None
+            try:
+                with TimeoutSession() as session:
+                    try:
+                        full = streetview.find_panorama_by_id(
+                            pano_id, download_depth=True, session=session
+                        )
+                    except Exception:
+                        full = streetview.find_panorama_by_id(
+                            pano_id, download_depth=False, session=session
+                        )
+                if full is None:
+                    outcome = "unavailable"
+                    error_message = "Panorama is unavailable."
+                else:
+                    observed_year = stored_capture_year(full.date)
+                    capture_date = date_fields(full)
+                    if full.date is not None and observed_year is not None and observed_year != year:
+                        outcome = "skipped"
+                        plan_item["status"] = "year_mismatch"
+                        error_message = (
+                            f"Expected capture year {year}, found {observed_year}."
+                        )
+                    else:
+                        if not full.image_sizes:
+                            raise ValueError(f"Panorama {pano_id} has no image sizes.")
+                        zoom_level = len(full.image_sizes) - 1
+                        download_one(full, filepath, zoom_level, quality=95)
+
+                        if full.date is None:
+                            month = plan_item.get("month")
+                            valid_month = (
+                                isinstance(month, int) and not isinstance(month, bool)
+                                and 1 <= month <= 12
+                            )
+                            capture_date = {
+                                "capture_year": year,
+                                "capture_month": month if valid_month else None,
+                                "capture_date": f"{year}-{month:02d}" if valid_month else None,
+                                "capture_date_precision": "month" if valid_month else "unknown"
+                            }
+                        record = pano_record(full, zoom_level)
+                        record.update(capture_date)
+                        record["route_index"] = plan_item["route_index"]
+
+                        stem = os.path.splitext(filename)[0]
+                        metadata_dir = os.path.join(folder, "meta")
+                        os.makedirs(metadata_dir, exist_ok=True)
+                        write_json_atomic(
+                            os.path.join(metadata_dir, stem + ".json"), record
+                        )
+
+                        depth = getattr(full, "depth", None)
+                        if depth is not None:
+                            depth_dir = os.path.join(folder, "depth")
+                            os.makedirs(depth_dir, exist_ok=True)
+                            save_depth(depth, os.path.join(depth_dir, stem + ".npz"))
+
+                        view_filename = stem + ".jpg"
+                        view_path = os.path.join(folder, "view", view_filename)
+                        view_copy_created = make_view_copy(filepath, view_path)
+                        entry = {
+                            "id": full.id,
+                            "file": filename,
+                            "lat": full.lat,
+                            "lon": full.lon,
+                            "heading": full.heading if full.heading is not None else 0.0,
+                            "links": [
+                                {"id": link.pano.id, "direction": math.degrees(link.direction)}
+                                for link in getattr(full, "links", [])
+                            ]
+                        }
+                        for field in (
+                            "capture_year", "capture_month", "capture_date",
+                            "capture_date_precision", "pitch", "roll", "width", "height"
+                        ):
+                            entry[field] = record[field]
+                        entry["route_index"] = plan_item["route_index"]
+                        if view_copy_created:
+                            entry["view_file"] = os.path.join(
+                                "view", view_filename
+                            ).replace(os.sep, "/")
+
+                        tour_data = [
+                            saved for saved in tour_data
+                            if not isinstance(saved, dict) or saved.get("id") != full.id
+                        ]
+                        tour_data.append(entry)
+                        tour_data.sort(
+                            key=lambda saved: saved.get("route_index", 0)
+                            if isinstance(saved, dict) else 0
+                        )
+                        write_json_atomic(os.path.join(folder, "tour_data.json"), tour_data)
+                        outcome = "done"
+                        error_message = None
+            except Exception as error:
+                error_message = str(error)
+
+            plan_item["status"] = (
+                "done" if outcome == "done"
+                else "unavailable" if outcome == "unavailable"
+                else "year_mismatch" if plan_item.get("status") == "year_mismatch"
+                else "failed"
+            )
+            plan_item["error"] = error_message
+            year_info["plan"] = plan
+            write_json_atomic(os.path.join(folder, "tour_info.json"), year_info)
+            year_progress[outcome] += 1
+            completed_items += 1
+            update_history_download_progress(
+                status, year, year_progress, completed_items,
+                f"{year}: {outcome} {filename} ({completed_items}/{total_items}).",
+                "done" if outcome == "done" else (
+                    "unavailable" if outcome == "unavailable" else (
+                        "skipped" if outcome == "skipped" else "failed"
+                    )
+                )
+            )
+
+        if cancel.is_set():
+            year_info["state"] = "cancelled"
+            year_progress["state"] = "cancelled"
+        else:
+            all_done = all(item.get("status") == "done" for item in plan)
+            year_info["state"] = "complete" if all_done else "incomplete"
+            year_progress["state"] = year_info["state"]
+        write_json_atomic(os.path.join(folder, "tour_info.json"), year_info)
+        with jobs.JOB_LOCK:
+            status["finished_tours"].append(os.path.basename(folder))
+        update_history_download_progress(
+            status, year, year_progress, completed_items,
+            f"{year} finished: {year_progress['done']} saved, "
+            f"{year_progress['unavailable']} unavailable, "
+            f"{year_progress['failed']} failed, {year_progress['skipped']} skipped."
+        )
+
+    if cancel.is_set():
+        message = "Historical download cancelled. Completed images were kept."
+    else:
+        message = "Historical year downloads finished."
+    update_job_status(status, message=message)
+
+
 def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
                                existing_data=None, prepend=False):
     if cancel.is_set():
@@ -890,6 +1304,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 status = dict(jobs.job_status)
                 status["counts"] = dict(jobs.job_status["counts"])
                 status["finished_tours"] = list(jobs.job_status["finished_tours"])
+                status["result"] = copy.deepcopy(jobs.job_status["result"])
                 status["free_bytes"] = shutil.disk_usage(TOURS_DIR).free
             self.send_json(status)
         elif parsed.path == "/api/backgrounds":
@@ -1095,6 +1510,130 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 history_scan_worker(status, cancel, name, note, points)
 
             if not jobs.start_job("history_scan", name, work):
+                return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
+            self.send_json({"ok": True})
+
+        elif parsed.path == "/api/history/download":
+            scan_id = payload.get("scan_id")
+            if not isinstance(scan_id, str) or not scan_id.strip():
+                return self.send_json({"ok": False, "error": "A scan_id is required."}, 400)
+            scan_result = get_history_scan_result(scan_id.strip())
+            if scan_result is None:
+                return self.send_json({"ok": False, "error": "Scan result not found or expired."}, 404)
+
+            name = payload.get("name")
+            if not isinstance(name, str) or not name.strip():
+                return self.send_json({"ok": False, "error": "A place name is required."}, 400)
+            place_name = name.strip()
+            base_name = sanitize_folder_name(place_name)
+
+            requested_years = payload.get("years")
+            if not isinstance(requested_years, list) or not requested_years:
+                return self.send_json({"ok": False, "error": "Select at least one capture year."}, 400)
+            if any(not isinstance(year, int) or isinstance(year, bool) for year in requested_years):
+                return self.send_json({"ok": False, "error": "Capture years must be integers."}, 400)
+            if len(set(requested_years)) != len(requested_years):
+                return self.send_json({"ok": False, "error": "Capture years must not be duplicated."}, 400)
+
+            available_years = {
+                year.get("year"): year for year in scan_result.get("years", [])
+                if isinstance(year, dict) and isinstance(year.get("year"), int)
+                and not isinstance(year.get("year"), bool)
+            }
+            if any(year not in available_years for year in requested_years):
+                return self.send_json({"ok": False, "error": "One or more selected years are not in this scan."}, 400)
+            if not isinstance(scan_result.get("route"), list) or not scan_result["route"]:
+                return self.send_json({"ok": False, "error": "The scan has no route to download."}, 400)
+
+            try:
+                selected_years = []
+                folders = {}
+                for year in requested_years:
+                    year_data = available_years[year]
+                    history_year_plan(year_data, len(scan_result["route"]))
+                    folder_name = f"{base_name}__{year}"
+                    folder_path = safe_tour_path(folder_name)
+                    selected_years.append(year_data)
+                    folders[str(year)] = folder_path
+            except ValueError as error:
+                return self.send_json({"ok": False, "error": str(error)}, 400)
+
+            conflict_mode = payload.get("conflict_mode")
+            if conflict_mode not in (None, "", "redo_backup", "resume"):
+                return self.send_json({"ok": False, "error": "Conflict mode must be redo_backup or resume."}, 400)
+            if conflict_mode == "":
+                conflict_mode = None
+
+            existing = []
+            existing_details = []
+            for year_data in selected_years:
+                year = year_data["year"]
+                folder_name = os.path.basename(folders[str(year)])
+                if not os.path.lexists(folders[str(year)]):
+                    continue
+                try:
+                    info = load_tour_info(folders[str(year)])
+                except (OSError, ValueError, json.JSONDecodeError):
+                    info = {}
+                plan = info.get("plan")
+                can_resume = (
+                    info.get("capture_year") == year
+                    and info.get("state") in ("downloading", "incomplete", "cancelled")
+                    and isinstance(plan, list) and bool(plan)
+                )
+                if can_resume:
+                    try:
+                        validated_plan = copy.deepcopy(plan)
+                        validate_resumable_history_plan(validated_plan)
+                        data_path = os.path.join(folders[str(year)], "tour_data.json")
+                        if os.path.isfile(data_path):
+                            with open(data_path, "r", encoding="utf-8") as data_file:
+                                existing_data = json.load(data_file)
+                            if not isinstance(existing_data, list):
+                                raise ValueError("Existing tour data is not a list.")
+                        else:
+                            existing_data = []
+                        validate_resumable_history_data(existing_data, validated_plan, year)
+                    except (OSError, ValueError, json.JSONDecodeError):
+                        can_resume = False
+                existing.append(folder_name)
+                existing_details.append({
+                    "folder": folder_name,
+                    "year": year,
+                    "state": info.get("state", "unknown"),
+                    "can_resume": can_resume
+                })
+
+            if existing and conflict_mode is None:
+                return self.send_json({
+                    "ok": False,
+                    "existing": existing,
+                    "details": existing_details,
+                    "error": "One or more historical year folders already exist."
+                }, 409)
+            if conflict_mode == "resume" and any(
+                not item["can_resume"] for item in existing_details
+            ):
+                return self.send_json({
+                    "ok": False,
+                    "existing": existing,
+                    "details": existing_details,
+                    "error": "Only incomplete historical year folders with a saved plan can be resumed."
+                }, 409)
+
+            start_link = payload.get("start_link", "")
+            end_link = payload.get("end_link", "")
+            note = payload.get("note", scan_result.get("note", ""))
+            if not isinstance(start_link, str) or not isinstance(end_link, str) or not isinstance(note, str):
+                return self.send_json({"ok": False, "error": "Route links and note must be text."}, 400)
+
+            def work(status, cancel):
+                history_download_worker(
+                    status, cancel, scan_result, place_name, selected_years,
+                    folders, conflict_mode, start_link, end_link, note
+                )
+
+            if not jobs.start_job("history_download", place_name, work):
                 return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
             self.send_json({"ok": True})
 

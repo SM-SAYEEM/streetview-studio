@@ -264,6 +264,26 @@ input:focus { border-color: var(--primary); }
 }
 .year-selection-footer .muted { font-size: 13px; }
 
+.history-download-results {
+    margin-top: 14px;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: rgba(12, 14, 20, 0.72);
+}
+.history-download-results h3 { margin-bottom: 10px; font-size: 15px; color: #e2e8f0; }
+.history-download-result-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 0;
+    border-top: 1px solid var(--border);
+}
+.history-download-result-row > div { min-width: 0; }
+.history-download-result-row strong { color: #bfdbfe; }
+.history-download-result-row p { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+
 .progress-box {
     margin-top: 16px;
     padding: 14px;
@@ -356,4 +376,5 @@ input:focus { border-color: var(--primary); }
 @media (max-width: 520px) {
     .audio-management-row { align-items: stretch; flex-direction: column; }
     .audio-management-row .btn { align-self: flex-start; }
+    .history-download-result-row { align-items: flex-start; flex-direction: column; }
 }

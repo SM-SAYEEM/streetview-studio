@@ -217,7 +217,7 @@ Do them in this order. Commit after each card.
 - [x] **H1** historical inventory
 - [x] **H2** match captures to the route
 - [x] **H3** year selection screen
-- [ ] **H4** download selected years
+- [x] **H4** download selected years
 - [ ] **H5** protect year tours
 - [ ] **H6** show the year in library and viewer
 - [ ] **Q1** route preview and via points
@@ -488,7 +488,7 @@ if (downloadWasActive) {
 |---|---|---|
 | `POST /api/history/scan` | `{name, start_link, end_link, via_links?, note?}` | Starts job `history_scan`; `status.result.scan_id` when done |
 | `GET /api/history/result` | `?scan_id=` | The scan result |
-| `POST /api/history/download` | `{scan_id, years:[2022], name}` | Starts job `history_download`; 409 `{existing:[...]}` if folders exist |
+| `POST /api/history/download` | `{scan_id, years:[2022], name, conflict_mode?}` | Starts job `history_download`; 409 `{existing:[...], details:[...]}` if folders exist |
 | `POST /api/history/resume` | `{name}` | Starts job for one year folder |
 | `POST /api/cancel` | `{}` | Cancels the running job |
 
@@ -710,5 +710,5 @@ In-app ZIP anything; cloud upload/sync; accounts; public sharing; country-wide c
 - The owner's PC, GPU, browser, and the Windows `.exe`.
 - One quality-95 sample measured 27,977,819 bytes at 16384×8192; image-size variability and tour-size estimates remain unverified.
 - `tkinter` folder dialog under a threaded server (R1).
-- Cards marked as design only (H4-H6, Q1, R2, R3, C1, and the wiring for R1, V2, V3) have no tested implementation.
+- Cards marked as design only (H5-H6, Q1, R2, R3, C1, and the wiring for R1, V2, V3) have no tested implementation.
 - The cards have not been tried with a weaker AI.

@@ -7,6 +7,7 @@ const downloadLimit = document.getElementById('download-limit');
 const yearCards = document.getElementById('year-cards');
 const yearSelectionSummary = document.getElementById('year-selection-summary');
 const btnDownloadYears = document.getElementById('btn-download-years');
+const historyDownloadResults = document.getElementById('history-download-results');
 const progressBox = document.getElementById('progress-box');
 const progressText = document.getElementById('progress-text');
 const progressPercent = document.getElementById('progress-percent');
@@ -29,6 +30,7 @@ let activeDefaultZoomLevel = 5;
 let historyScanResult = null;
 let activeJob = false;
 let availableDiskBytes = null;
+let seenFinishedTours = new Set();
 
 const zoomQualityNames = {
     3: 'Medium',
@@ -143,26 +145,72 @@ btnDownloadYears.addEventListener('click', async () => {
 
     btnDownloadYears.disabled = true;
     try {
-        const res = await fetch('/api/history/download', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                scan_id: historyScanResult.scan_id,
-                years,
-                name: document.getElementById('tour-name').value.trim()
-            })
-        });
-        const data = await readJsonResponse(res);
-
-        if (!res.ok || !data.ok) {
-            throw new Error(data.error || `Could not start historical download (HTTP ${res.status}).`);
-        }
+        const name = document.getElementById('tour-name').value.trim();
+        await requestHistoryDownload(years, name);
+        seenFinishedTours = new Set();
+        historyDownloadResults.replaceChildren();
+        historyDownloadResults.classList.remove('hidden');
         startProgressPolling();
     } catch (err) {
         alert(err.message);
         updateYearDownloadControls();
     }
 });
+
+async function requestHistoryDownload(years, name, conflictMode) {
+    const request = async (archiveName, mode) => {
+        const payload = {
+            scan_id: historyScanResult.scan_id,
+            years,
+            name: archiveName,
+            start_link: document.getElementById('start-link').value.trim(),
+            end_link: document.getElementById('end-link').value.trim(),
+            note: document.getElementById('route-note').value.trim()
+        };
+        if (mode) payload.conflict_mode = mode;
+        const response = await fetch('/api/history/download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        return { response, data: await readJsonResponse(response) };
+    };
+
+    let { response, data } = await request(name, conflictMode);
+    if (response.status === 409 && Array.isArray(data.existing)) {
+        const details = Array.isArray(data.details) ? data.details : [];
+        const canResume = details.length > 0 && details.every(item => item.can_resume === true);
+        const options = canResume
+            ? 'Type "resume", "redo", or "new" (anything else cancels).'
+            : 'Type "redo" or "new" (anything else cancels).';
+        const choice = prompt(
+            `These year folders already exist:\n${data.existing.join("\n")}\n\n` +
+            `${canResume ? 'Resume incomplete plans, ' : ''}` +
+            'or choose "Redo (Backup Old)" to preserve them under a timestamped backup name, ' +
+            `or "new" to choose another archive name.\n${options}`,
+            'cancel'
+        );
+        if (!choice) throw new Error("Historical download cancelled; existing folders were left untouched.");
+        const action = choice.trim().toLowerCase();
+        if (action === 'redo' && conflictMode !== 'redo_backup') {
+            ({ response, data } = await request(name, 'redo_backup'));
+        } else if (action === 'resume' && canResume && conflictMode !== 'resume') {
+            ({ response, data } = await request(name, 'resume'));
+        } else if (action === 'new') {
+            const newName = prompt("Enter a different archive / place name:", name);
+            if (!newName || !newName.trim()) {
+                throw new Error("Historical download cancelled; existing folders were left untouched.");
+            }
+            ({ response, data } = await request(newName.trim(), undefined));
+        } else {
+            throw new Error("No valid conflict action was selected; existing folders were left untouched.");
+        }
+    }
+
+    if (!response.ok || !data.ok) {
+        throw new Error(data.error || `Could not start historical download (HTTP ${response.status}).`);
+    }
+}
 
 document.getElementById('start-link').addEventListener('input', invalidateHistoryScan);
 document.getElementById('end-link').addEventListener('input', invalidateHistoryScan);
@@ -518,6 +566,15 @@ async function refreshServerStatus() {
         setEngineStatus(st.active ? 'downloading' : 'ready');
         updateProgressCounts(st.counts, st.total);
         updateYearDownloadControls();
+        if (st.kind === 'history_download' && st.result && st.result.years) {
+            renderHistoryDownloadResults(st.result);
+            (Array.isArray(st.finished_tours) ? st.finished_tours : []).forEach(name => {
+                if (!seenFinishedTours.has(name)) {
+                    seenFinishedTours.add(name);
+                    loadTours();
+                }
+            });
+        }
 
         if (st.active) {
             downloadWasActive = true;
@@ -546,6 +603,62 @@ async function refreshServerStatus() {
     } catch (err) {
         setEngineStatus('offline');
     }
+}
+
+function renderHistoryDownloadResults(result) {
+    const years = result.years || {};
+    const entries = Object.entries(years).sort((a, b) => Number(a[0]) - Number(b[0]));
+    historyDownloadResults.replaceChildren();
+    historyDownloadResults.classList.remove('hidden');
+
+    const heading = document.createElement('h3');
+    heading.textContent = 'Historical Download Results';
+    historyDownloadResults.appendChild(heading);
+    if (entries.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'muted';
+        empty.textContent = 'No year downloads were started.';
+        historyDownloadResults.appendChild(empty);
+        return;
+    }
+
+    entries.forEach(([year, details]) => {
+        const row = document.createElement('div');
+        row.className = 'history-download-result-row';
+        const summary = document.createElement('div');
+        const title = document.createElement('strong');
+        title.textContent = `${year} — ${details.state || 'queued'}`;
+        const counts = document.createElement('p');
+        counts.textContent =
+            `${details.done || 0}/${details.total || 0} saved; ` +
+            `${details.unavailable || 0} unavailable; ${details.failed || 0} failed; ` +
+            `${details.skipped || 0} skipped`;
+        const folder = document.createElement('p');
+        folder.textContent = `Folder: ${details.folder || 'not created'}`;
+        const start = details.start || {};
+        const end = details.end || {};
+        const location = document.createElement('p');
+        location.textContent = start.lat !== null && start.lat !== undefined &&
+            start.lon !== null && start.lon !== undefined &&
+            end.lat !== null && end.lat !== undefined &&
+            end.lon !== null && end.lon !== undefined &&
+            Number.isFinite(Number(start.lat)) && Number.isFinite(Number(start.lon)) &&
+            Number.isFinite(Number(end.lat)) && Number.isFinite(Number(end.lon))
+            ? `Route: ${Number(start.lat).toFixed(5)}, ${Number(start.lon).toFixed(5)} → ` +
+              `${Number(end.lat).toFixed(5)}, ${Number(end.lon).toFixed(5)}`
+            : 'Route coordinates unavailable.';
+        summary.append(title, counts, folder, location);
+        row.appendChild(summary);
+        if (details.folder && Number(details.done) > 0) {
+            const openButton = document.createElement('button');
+            openButton.type = 'button';
+            openButton.className = 'btn primary small';
+            openButton.textContent = 'Open in Viewer';
+            openButton.addEventListener('click', () => openViewer(details.folder));
+            row.appendChild(openButton);
+        }
+        historyDownloadResults.appendChild(row);
+    });
 }
 
 async function loadTours() {
