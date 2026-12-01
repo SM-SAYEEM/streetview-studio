@@ -1052,10 +1052,43 @@ function renderTours(tours) {
         return node;
     };
 
+    const placeGroups = new Map();
+    tours.forEach(tour => {
+        if (tour.capture_year == null) return;
+        const label = typeof tour.place_name === 'string' && tour.place_name.trim()
+            ? tour.place_name.trim()
+            : tour.name.replace(/__\d{4}$/, '').replace(/_/g, ' ').trim();
+        const key = label.toLowerCase().replace(/\s+/g, ' ');
+        const group = placeGroups.get(key) || { label, count: 0 };
+        group.count += 1;
+        placeGroups.set(key, group);
+    });
+    const placeGroupCards = new Map();
+
     tours.forEach(t => {
+        const isYearTour = t.capture_year != null;
+        let cardContainer = toursList;
+        if (isYearTour) {
+            const placeLabel = typeof t.place_name === 'string' && t.place_name.trim()
+                ? t.place_name.trim()
+                : t.name.replace(/__\d{4}$/, '').replace(/_/g, ' ').trim();
+            const placeKey = placeLabel.toLowerCase().replace(/\s+/g, ' ');
+            const placeGroup = placeGroups.get(placeKey);
+            if (placeGroup && placeGroup.count > 1) {
+                if (!placeGroupCards.has(placeKey)) {
+                    const group = el('section', 'tour-place-group');
+                    group.appendChild(el('h3', 'tour-place-heading', placeGroup.label));
+                    const cards = el('div', 'tour-place-grid');
+                    group.appendChild(cards);
+                    toursList.appendChild(group);
+                    placeGroupCards.set(placeKey, cards);
+                }
+                cardContainer = placeGroupCards.get(placeKey);
+            }
+        }
+
         const card = el('div', 'tour-item');
         const meta = el('div', 'tour-meta');
-        const isYearTour = t.capture_year != null;
         const verification = tourVerificationResults.get(t.name);
         meta.appendChild(el('h3', '', isYearTour ? `${t.place_name || t.name} — ${t.capture_year}` : t.name));
         if ((Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') ||
@@ -1089,6 +1122,12 @@ function renderTours(tours) {
             return node;
         };
         button('Open Viewer', 'primary', () => openViewer(t.name));
+        const folderButton = button(
+            'Folder',
+            'secondary',
+            () => openTourFolder(t.name, folderButton)
+        );
+        folderButton.title = 'Show this tour folder in the file manager';
         const verifyButton = button('Verify', 'secondary', () => verifyTour(t.name, verifyButton));
         verifyButton.disabled = activeJob;
         if (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') {
@@ -1154,7 +1193,7 @@ function renderTours(tours) {
             }
             card.appendChild(result);
         }
-        toursList.appendChild(card);
+        cardContainer.appendChild(card);
     });
 }
 
@@ -1241,6 +1280,25 @@ async function resumeHistoryTour(tourName, button) {
 
 function openViewer(tourName) {
     window.open(`viewer.html?tour=${encodeURIComponent(tourName)}`, '_blank');
+}
+
+async function openTourFolder(tourName, button) {
+    button.disabled = true;
+    try {
+        const response = await fetch('/api/open-folder', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: tourName })
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok) {
+            throw new Error(data.error || `Could not open folder (HTTP ${response.status}).`);
+        }
+    } catch (error) {
+        alert(error.message || 'Could not open the tour folder.');
+    } finally {
+        button.disabled = false;
+    }
 }
 
 function extendTour(tourName) {

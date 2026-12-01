@@ -22,9 +22,27 @@
             </select>
         </label>
         <button id="btn-year-compare" type="button" title="Toggle A/B comparison (C)" hidden>B (C)</button>
-        <button id="btn-hd" type="button" aria-pressed="false" title="Load the full-resolution master">HD</button>
+        <button id="btn-hd" type="button" aria-pressed="false" title="Toggle HD / 8K master view (H)">HD</button>
+        <button id="btn-keyboard-help" type="button" aria-controls="keyboard-help" aria-expanded="false" title="Show keyboard shortcuts (? / / / K)">?</button>
         <button id="btn-fullscreen" title="Toggle fullscreen (F)">&#x26F6;</button>
     </div>
+    <aside id="keyboard-help" class="hud-element keyboard-help" role="dialog" aria-labelledby="keyboard-help-title" hidden>
+        <div class="keyboard-help-header">
+            <h2 id="keyboard-help-title">Keyboard shortcuts</h2>
+            <button id="btn-keyboard-help-close" type="button" aria-label="Close keyboard shortcuts">×</button>
+        </div>
+        <ul>
+            <li><kbd>W</kbd> / <kbd>PageUp</kbd>: Next panorama</li>
+            <li><kbd>S</kbd> / <kbd>PageDown</kbd>: Previous panorama</li>
+            <li><kbd>←</kbd> / <kbd>→</kbd> / <kbd>A</kbd> / <kbd>D</kbd>: Turn</li>
+            <li><kbd>↑</kbd> / <kbd>↓</kbd>: Tilt</li>
+            <li><kbd>+</kbd> / <kbd>=</kbd> / <kbd>-</kbd>: Smooth zoom; <kbd>0</kbd>: Reset zoom</li>
+            <li><kbd>Space</kbd>: Autopilot; <kbd>Home</kbd> / <kbd>End</kbd>: Start / end</li>
+            <li><kbd>N</kbd>: Ambient sound; <kbd>H</kbd>: HD / 8K</li>
+            <li><kbd>M</kbd>: Route map; <kbd>F</kbd>: Fullscreen; <kbd>C</kbd>: Compare years</li>
+            <li><kbd>?</kbd> / <kbd>/</kbd> / <kbd>K</kbd>: Toggle this help</li>
+        </ul>
+    </aside>
     <span id="compare-message" class="hud-element compare-message" role="status" aria-live="polite" hidden></span>
 
     <div id="panorama"></div>
@@ -58,7 +76,7 @@
         </select>
         <button id="btn-sway" type="button" aria-pressed="false" title="Toggle slow Autopilot look-around">Sway</button>
         <button id="route-map-toggle" type="button" aria-pressed="true" title="Show or hide route map (M)">Map</button>
-        <button id="btn-sound" type="button" aria-pressed="false" title="Toggle ambient sound">🔇 Sound</button>
+        <button id="btn-sound" type="button" aria-pressed="false" title="Toggle ambient sound (N)">🔇 Sound</button>
         <button id="btn-next" title="Next panorama (W / PageUp); jump to end (End)">Forward &#9654;</button>
     </div>
     <span id="sound-message" class="hud-element sound-message" role="status" aria-live="polite" hidden></span>

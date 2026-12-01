@@ -269,6 +269,60 @@ class HistoricalTours(unittest.TestCase):
             ],
         )
 
+    def test_open_folder_uses_the_native_file_manager(self):
+        folder = os.path.join(self.tours_dir, "Place__2022")
+        os.makedirs(folder)
+        handler, responses = tour_handler(
+            "/api/open-folder", {"name": "Place__2022"}
+        )
+
+        with patch.object(server, "TOURS_DIR", self.tours_dir), \
+                patch.object(server.subprocess, "Popen") as launch, \
+                patch.object(server.os, "startfile", create=True) as startfile:
+            server.StudioHandler.do_POST(handler)
+
+        payload, code = responses[0]
+        self.assertEqual(code, 200)
+        self.assertTrue(payload["ok"])
+        if os.name == "nt":
+            startfile.assert_called_once_with(os.path.realpath(folder))
+            launch.assert_not_called()
+        else:
+            startfile.assert_not_called()
+            command = "open" if server.sys.platform == "darwin" else "xdg-open"
+            launch.assert_called_once_with([command, os.path.realpath(folder)])
+
+    def test_open_folder_rejects_unsafe_and_missing_tours(self):
+        for name, expected_code in (("../outside", 400), ("Missing", 404)):
+            with self.subTest(name=name):
+                handler, responses = tour_handler(
+                    "/api/open-folder", {"name": name}
+                )
+                with patch.object(server, "TOURS_DIR", self.tours_dir):
+                    server.StudioHandler.do_POST(handler)
+                self.assertEqual(responses[0][1], expected_code)
+
+    def test_open_folder_returns_json_when_file_manager_fails(self):
+        folder = os.path.join(self.tours_dir, "Place__2022")
+        os.makedirs(folder)
+        handler, responses = tour_handler(
+            "/api/open-folder", {"name": "Place__2022"}
+        )
+
+        with patch.object(server, "TOURS_DIR", self.tours_dir), \
+                patch.object(server.subprocess, "Popen") as launch, \
+                patch.object(server.os, "startfile", create=True) as startfile:
+            if os.name == "nt":
+                startfile.side_effect = OSError("file manager unavailable")
+            else:
+                launch.side_effect = OSError("file manager unavailable")
+            server.StudioHandler.do_POST(handler)
+
+        payload, code = responses[0]
+        self.assertEqual(code, 500)
+        self.assertFalse(payload["ok"])
+        self.assertIn("file manager unavailable", payload["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

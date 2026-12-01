@@ -5,6 +5,7 @@ import copy
 import math
 import errno
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -2529,6 +2530,30 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     return self.send_json({"ok": False, "error": "Invalid name or destination already exists."}, 400)
                 os.rename(old_path, new_path)
                 self.send_json({"ok": True})
+
+        elif parsed.path == "/api/open-folder":
+            tour_name = payload.get("name")
+            if not isinstance(tour_name, str) or not tour_name.strip():
+                return self.send_json({"ok": False, "error": "A tour name is required."}, 400)
+            try:
+                tour_path = safe_tour_path(tour_name)
+            except ValueError:
+                return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+            if not os.path.isdir(tour_path):
+                return self.send_json({"ok": False, "error": "Tour folder not found."}, 404)
+            try:
+                if os.name == "nt":
+                    os.startfile(tour_path)
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", tour_path])
+                else:
+                    subprocess.Popen(["xdg-open", tour_path])
+            except (OSError, ValueError) as error:
+                return self.send_json(
+                    {"ok": False, "error": f"Could not open tour folder: {error}"},
+                    500
+                )
+            return self.send_json({"ok": True})
 
         elif parsed.path == "/api/delete":
             name = payload.get("name", "")

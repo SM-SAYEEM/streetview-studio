@@ -49,9 +49,12 @@ let transitionOverlayFadeHandler = null;
 let idleTimer = null;
 let zenModeTimeoutMs = 5000;
 const heldKeys = new Set();
+const heldZoomKeys = new Set();
 let cameraRotationActive = false;
+let keyboardZoomActive = false;
 let targetYaw = 0;
 let targetPitch = 0;
+let targetHfov = 100;
 let lastCameraFrameAt = 0;
 let isPointerSteering = false;
 let isSwayEnabled = false;
@@ -478,6 +481,8 @@ function initViewer() {
             yaw: initialYaw,
             pitch: 0,
             hfov: 100,
+            minHfov: 35,
+            maxHfov: 115,
             sceneFadeDuration: 350,
             showControls: true,
             disableKeyboardCtrl: true,
@@ -928,6 +933,9 @@ function toggleAutopilot() {
 function startAutopilot() {
     if (tourData.length < 2 || isAutopilotPlaying) return;
 
+    heldZoomKeys.clear();
+    keyboardZoomActive = false;
+    targetHfov = viewer.getHfov();
     if (currentIndex >= tourData.length - 1) {
         goToStep(0, false);
     }
@@ -1045,7 +1053,9 @@ function handleViewerError(error) {
 }
 
 function requestCameraFrame() {
-    if (!viewerLoaded || (!isAutopilotPlaying && !cameraRotationActive) || cameraFrame !== null) return;
+    if (!viewerLoaded ||
+        (!isAutopilotPlaying && !cameraRotationActive && !keyboardZoomActive) ||
+        cameraFrame !== null) return;
     cameraFrame = requestAnimationFrame(animateCameraFrame);
 }
 
@@ -1076,6 +1086,21 @@ function animateCameraFrame(timestamp) {
             const factor = 1 - Math.exp(-14 * dt);
             currentYaw = normalizeYaw(currentYaw + yawDifference * factor);
             currentPitch += pitchDifference * factor;
+        }
+    }
+
+    if (keyboardZoomActive && !isAutopilotPlaying) {
+        const zoomDirection = Number(heldZoomKeys.has('out')) -
+            Number(heldZoomKeys.has('in'));
+        targetHfov = Math.max(35, Math.min(115, targetHfov + zoomDirection * 75 * dt));
+        const currentHfov = viewer.getHfov();
+        const hfovDifference = targetHfov - currentHfov;
+        if (heldZoomKeys.size === 0 && Math.abs(hfovDifference) < 0.05) {
+            viewer.setHfov(targetHfov, false);
+            keyboardZoomActive = false;
+        } else {
+            const zoomFactor = 1 - Math.exp(-14 * dt);
+            viewer.setHfov(currentHfov + hfovDifference * zoomFactor, false);
         }
     }
 
@@ -1153,6 +1178,32 @@ function toggleFullscreen() {
     }
 }
 
+function setKeyboardHelpVisible(visible) {
+    document.getElementById('keyboard-help').hidden = !visible;
+    document.getElementById('btn-keyboard-help').setAttribute(
+        'aria-expanded',
+        String(visible)
+    );
+}
+
+function toggleKeyboardHelp() {
+    const help = document.getElementById('keyboard-help');
+    setKeyboardHelpVisible(help.hidden);
+}
+
+function startKeyboardZoom(direction, event) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (isAutopilotPlaying) stopAutopilot();
+    if (!keyboardZoomActive) targetHfov = viewer.getHfov();
+    keyboardZoomActive = true;
+    if (!event.repeat) {
+        targetHfov = Math.max(35, Math.min(115, targetHfov + direction * 5));
+    }
+    heldZoomKeys.add(direction < 0 ? 'in' : 'out');
+    requestCameraFrame();
+}
+
 // ৫-সেকেন্ড নাড়াচাড়া না করলে সব HUD লুকিয়ে ক্লিন স্ক্রিন করা (Zen Mode)
 function resetIdleTimer() {
     document.body.classList.remove('zen-mode');
@@ -1220,6 +1271,12 @@ function setupControls() {
 
     document.getElementById('btn-sway').addEventListener('click', toggleSway);
     document.getElementById('btn-fullscreen').addEventListener('click', toggleFullscreen);
+    document.getElementById('btn-keyboard-help').addEventListener(
+        'click', toggleKeyboardHelp
+    );
+    document.getElementById('btn-keyboard-help-close').addEventListener(
+        'click', () => setKeyboardHelpVisible(false)
+    );
     document.getElementById('year-compare-select').addEventListener(
         'change', selectComparisonTour
     );
@@ -1248,7 +1305,36 @@ function setupControls() {
             return;
         }
 
-        if (e.key === 'c' || e.key === 'C') {
+        if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+            startKeyboardZoom(-1, e);
+        } else if (e.key === '-' || e.code === 'NumpadSubtract') {
+            startKeyboardZoom(1, e);
+        } else if (e.key === '0') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (isAutopilotPlaying) stopAutopilot();
+            heldZoomKeys.clear();
+            targetHfov = 100;
+            keyboardZoomActive = true;
+            requestCameraFrame();
+        } else if (e.key === 'n' || e.key === 'N') {
+            e.preventDefault();
+            e.stopPropagation();
+            document.getElementById('btn-sound').click();
+        } else if (e.key === 'h' || e.key === 'H') {
+            e.preventDefault();
+            e.stopPropagation();
+            document.getElementById('btn-hd').click();
+        } else if (e.key === '?' || e.key === '/' || e.key === 'k' || e.key === 'K') {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleKeyboardHelp();
+        } else if (e.key === 'Escape' &&
+            !document.getElementById('keyboard-help').hidden) {
+            e.preventDefault();
+            e.stopPropagation();
+            setKeyboardHelpVisible(false);
+        } else if (e.key === 'c' || e.key === 'C') {
             e.preventDefault();
             e.stopPropagation();
             toggleYearComparison();
@@ -1304,15 +1390,23 @@ function setupControls() {
 
     window.addEventListener('keyup', (e) => {
         const key = getNormalizedKey(e.key);
-        if (heldKeys.delete(key)) {
+        let zoomKey = null;
+        if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+            zoomKey = 'in';
+        } else if (e.key === '-' || e.code === 'NumpadSubtract') {
+            zoomKey = 'out';
+        }
+        const zoomKeyReleased = zoomKey && heldZoomKeys.delete(zoomKey);
+        if (heldKeys.delete(key) || zoomKeyReleased) {
             e.stopPropagation();
             resetIdleTimer();
         }
     }, true);
 
     window.addEventListener('blur', () => {
-        if (heldKeys.size > 0) {
+        if (heldKeys.size > 0 || heldZoomKeys.size > 0) {
             heldKeys.clear();
+            heldZoomKeys.clear();
             requestCameraFrame();
         }
     });

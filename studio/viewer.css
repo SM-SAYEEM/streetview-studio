@@ -82,7 +82,8 @@ body.zen-mode {
     opacity: 0.35;
 }
 
-#btn-fullscreen {
+#btn-fullscreen,
+#btn-keyboard-help {
     background: rgba(255, 255, 255, 0.12);
     border: none;
     color: #fff;
@@ -97,7 +98,8 @@ body.zen-mode {
     margin-left: 4px;
 }
 
-#btn-fullscreen:hover {
+#btn-fullscreen:hover,
+#btn-keyboard-help:hover {
     background: #3b82f6;
 }
 
@@ -193,6 +195,66 @@ body.zen-mode {
     font-size: 12px;
     text-align: center;
     pointer-events: none;
+}
+
+.keyboard-help {
+    position: fixed;
+    top: 64px;
+    right: 16px;
+    z-index: 1200;
+    width: min(390px, calc(100vw - 24px));
+    padding: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 12px;
+    background: rgba(15, 17, 22, 0.94);
+    color: #e2e8f0;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.35);
+    font-size: 12px;
+}
+
+.keyboard-help[hidden] {
+    display: none;
+}
+
+.keyboard-help-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8px;
+}
+
+.keyboard-help-header h2 {
+    color: #fff;
+    font-size: 14px;
+    margin: 0;
+}
+
+#btn-keyboard-help-close {
+    width: 25px;
+    height: 25px;
+    border: 0;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+    cursor: pointer;
+    font-size: 17px;
+}
+
+.keyboard-help ul {
+    display: grid;
+    gap: 6px;
+    list-style: none;
+}
+
+.keyboard-help kbd {
+    padding: 1px 5px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #bfdbfe;
+    font: inherit;
+    font-weight: 700;
 }
 
 /* ডানপাশের স্ক্রলযোগ্য মিনিম্যাপ (সর্বোচ্চ ~২২টি দাগ দেখাবে, বাকি স্ক্রল হবে) */

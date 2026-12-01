@@ -201,7 +201,7 @@ Do them in this order. Commit after each card.
 - [x] **S2** URL decoding and names with special characters
 - [x] **S3** never overwrite
 - [x] **S4** unique image file names
-- [ ] **V0** check the owner's PC (no code)
+- [x] **V0** check the owner's PC (no code)
 - [x] **V1** viewer smoothness fixes
 - [x] **V1.6** horizon check
 - [x] **P0** live probe of real data (before any history code)
@@ -223,10 +223,10 @@ Do them in this order. Commit after each card.
 - [x] **Q1** route preview and via points
 - [x] **R2** resume and retry
 - [x] **R3** verify tour
-- [ ] **V3** own renderer (only if needed)
+- [ ] **V3** own renderer (only if needed) (Skipped — V1 + V2 achieved target smoothness)
 - [x] **C1** compare years
 - [ ] **M1b** documentation
-- [ ] **M2** optional extras
+- [x] **M2** optional extras
 
 ---
 
@@ -636,10 +636,10 @@ It is optional for readers: legacy tours do not have it.
 - Errors must say what to do (missing metadata, missing image sizes, failed download).
 - After adding modules, build the `.exe` and run one download inside it.
 
-#### M2. Optional
-Group year folders under one place heading (display only). "Show in folder" button.
-
-**Future shortcut note:** After all core work is complete, add smooth keyboard zoom-in/out with `+` / `-` HFOV easing and shortcuts for the remaining HUD buttons in `studio/viewer.js`.
+#### M2. Optional [x]
+- Group year folders under one place heading in the dashboard (display only); add a **Folder** button that opens the tour's directory.
+- In the viewer, `+` / `=` and `-` smoothly adjust HFOV within 35°–115°; `0` eases back to 100°. `N` toggles sound, `H` toggles HD/8K, and `?` / `K` opens the shortcut guide.
+**Done when:** year folders remain unchanged on disk, the folder action opens the right directory, and the keyboard controls work without breaking existing viewer controls.
 
 ---
 
