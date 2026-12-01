@@ -506,6 +506,10 @@ body.zen-mode {
     text-align: center;
 }
 
+.sway-message {
+    bottom: 118px;
+}
+
 .sound-message[hidden] {
     display: none;
 }

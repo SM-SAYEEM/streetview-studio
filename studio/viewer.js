@@ -25,6 +25,7 @@ let ambientAudioUrl = null;
 let ambientAudio = null;
 let audioLookupError = null;
 let audioMessageTimer = null;
+let swayMessageTimer = null;
 let isTransitioning = false;
 let sceneLoading = false;
 
@@ -1226,6 +1227,21 @@ function toggleSway() {
         swayStartedAt = performance.now();
         swayLastAngle = 0;
     }
+    showSwayMessage();
+}
+
+function showSwayMessage() {
+    const message = document.getElementById('sway-message');
+    message.textContent = isSwayEnabled
+        ? (isAutopilotPlaying
+            ? 'Scenic Look-Around enabled.'
+            : 'Scenic Look-Around enabled; it runs during Autopilot.')
+        : 'Scenic Look-Around disabled.';
+    message.hidden = false;
+    clearTimeout(swayMessageTimer);
+    swayMessageTimer = setTimeout(() => {
+        message.hidden = true;
+    }, 2500);
 }
 
 function syncCameraTargets() {
@@ -1334,6 +1350,13 @@ function setupControls() {
             e.preventDefault();
             e.stopPropagation();
             setKeyboardHelpVisible(false);
+        } else if (
+            (e.code === 'KeyL' || e.key.toLowerCase() === 'l') &&
+            !e.ctrlKey && !e.altKey && !e.metaKey
+        ) {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleSway();
         } else if (e.key === 'c' || e.key === 'C') {
             e.preventDefault();
             e.stopPropagation();

@@ -67,11 +67,21 @@ If you are unsure how to set this up on your specific device (Windows, Mac, Linu
 | :--- | :--- |
 | `W` / `PageUp` | Move forward along the road |
 | `S` / `PageDown` | Move backward along the road |
-| `A` / `D` or `Left Arrow` / `Right Arrow` | Steer camera view left / right |
-| `Up Arrow` / `Down Arrow` | Tilt camera view up / down |
+| `A` / `D` / `Left Arrow` / `Right Arrow` | Turn the camera view left / right |
+| `Up Arrow` / `Down Arrow` | Tilt the camera view up / down |
 | `Home` / `End` | Jump to the first / last panorama |
-| `Spacebar` | Play / Pause Autopilot mode |
+| `Space` | Play / pause Autopilot |
 | `F` | Toggle Fullscreen |
+| `+` / `=` / `NumpadAdd` | Smoothly zoom in |
+| `-` / `NumpadSubtract` | Smoothly zoom out |
+| `0` | Reset zoom to 100° |
+| `M` | Show / hide the route mini-map |
+| `N` | Toggle ambient sound |
+| `H` | Toggle HD / 8K master view |
+| `L` | Toggle Scenic Look-Around (Sway; motion runs during Autopilot) |
+| `C` | Toggle year comparison when another year is available |
+| `K` / `/` / `?` | Toggle the keyboard shortcuts help |
+| `Escape` | Close the keyboard shortcuts help |
 
 ---
 
