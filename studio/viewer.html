@@ -14,9 +14,18 @@
         <span id="tour-title" class="title-tag">Loading...</span>
         <span class="divider">|</span>
         <span id="step-counter">0 / 0</span>
+        <span id="active-year" class="active-year" aria-live="polite" hidden></span>
+        <label id="year-compare-control" class="year-compare-control" hidden>
+            <span>Compare:</span>
+            <select id="year-compare-select" aria-label="Compare with another capture year">
+                <option value="">Off</option>
+            </select>
+        </label>
+        <button id="btn-year-compare" type="button" title="Toggle A/B comparison (C)" hidden>B (C)</button>
         <button id="btn-hd" type="button" aria-pressed="false" title="Load the full-resolution master">HD</button>
         <button id="btn-fullscreen" title="Toggle fullscreen (F)">&#x26F6;</button>
     </div>
+    <span id="compare-message" class="hud-element compare-message" role="status" aria-live="polite" hidden></span>
 
     <div id="panorama"></div>
     <div id="transition-overlay" aria-hidden="true"></div>

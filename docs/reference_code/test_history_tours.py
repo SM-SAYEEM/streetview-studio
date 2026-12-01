@@ -180,6 +180,95 @@ class HistoricalTours(unittest.TestCase):
         self.assertIn("Corrupt", tours)
         self.assertEqual(tours["Corrupt"]["count"], 0)
 
+    def test_tour_siblings_match_place_name_or_yearless_folder_base(self):
+        folders = {
+            "Main__2022": {
+                "info": {
+                    "capture_year": 2022,
+                    "place_name": "Main Road",
+                    "scan_id": "shared-scan",
+                },
+                "count": 2,
+                "entry_year": 2022,
+            },
+            "ArchiveAlias__2024": {
+                "info": {
+                    "capture_year": 2024,
+                    "place_name": "Main Road",
+                    "scan_id": "shared-scan",
+                },
+                "count": 3,
+                "entry_year": 2024,
+            },
+            "Main__2025": {
+                "info": None,
+                "count": 1,
+                "entry_year": 2025,
+            },
+            "Main__2024": {
+                "info": {"capture_year": 2024, "place_name": "Different metadata label"},
+                "count": 1,
+                "entry_year": 2024,
+            },
+            "Other__2024": {
+                "info": {"capture_year": 2024, "place_name": "Other Road"},
+                "count": 1,
+                "entry_year": 2024,
+            },
+            "MainCopy__2022": {
+                "info": {"capture_year": 2022, "place_name": "Main Road"},
+                "count": 1,
+                "entry_year": 2022,
+            },
+        }
+        for name, details in folders.items():
+            folder = os.path.join(self.tours_dir, name)
+            os.makedirs(folder)
+            entries = [
+                {"capture_year": details["entry_year"]}
+                for _ in range(details["count"])
+            ]
+            with open(os.path.join(folder, "tour_data.json"), "w", encoding="utf-8") as file:
+                json.dump(entries, file)
+            if details["info"] is not None:
+                with open(os.path.join(folder, "tour_info.json"), "w", encoding="utf-8") as file:
+                    json.dump(details["info"], file)
+
+        handler = types.SimpleNamespace(
+            path="/api/tour-siblings?name=Main__2022",
+            request_allowed=lambda: True,
+            send_json=lambda data, code=200: setattr(handler, "response", (data, code)),
+        )
+        with patch.object(server, "TOURS_DIR", self.tours_dir):
+            server.StudioHandler.do_GET(handler)
+
+        payload, code = handler.response
+        self.assertEqual(code, 200)
+        self.assertEqual(payload["current"]["scan_id"], "shared-scan")
+        self.assertEqual(
+            payload["siblings"],
+            [
+                {
+                    "folder_name": "ArchiveAlias__2024",
+                    "capture_year": 2024,
+                    "count": 3,
+                    "scan_id": "shared-scan",
+                },
+                {
+                    "folder_name": "Main__2024",
+                    "capture_year": 2024,
+                    "count": 1,
+                    "scan_id": None,
+                },
+                {
+                    "folder_name": "Main__2025",
+                    "capture_year": 2025,
+                    "count": 1,
+                    "scan_id": None,
+                },
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

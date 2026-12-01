@@ -8,6 +8,15 @@ let viewer = null;
 let tourData = [];
 let hasViewCopies = false;
 let currentIndex = 0;
+let primaryTour = null;
+let activeTour = null;
+let comparisonTour = null;
+let comparisonSiblings = new Map();
+let comparisonLoading = false;
+let comparisonSwitchPending = false;
+let comparisonSwitchSource = null;
+let comparisonSceneSequence = 0;
+let compareMessageTimer = null;
 let routeMapContext = null;
 let routeMapPoints = [];
 let routeMapWidth = 0;
@@ -76,20 +85,20 @@ function loadTourData() {
     fetch(`/tours/${encodeURIComponent(tourName)}/tour_data.json`)
         .then(res => res.json())
         .then(data => {
-            tourData = data;
-            const captureYear = tourData[0] && tourData[0].capture_year;
-            if (captureYear != null) {
-                const yearSuffix = `__${captureYear}`;
-                const placeName = (tourName.endsWith(yearSuffix)
-                    ? tourName.slice(0, -yearSuffix.length)
-                    : tourName).replace(/_/g, ' ').trim();
-                const title = `${placeName || tourName} — ${captureYear}`;
-                document.title = `${title} - StreetView Tour`;
-                document.getElementById('tour-title').innerText = title;
+            if (!Array.isArray(data)) {
+                throw new Error('Tour data must be a JSON list.');
             }
+            tourData = data;
             hasViewCopies = tourData.some(item => Boolean(item.view_file));
+            primaryTour = createTourState(tourName, tourData, {
+                isPrimary: true,
+                hasViewCopies
+            });
+            activeTour = primaryTour;
+            updateActiveTourTitle();
             resizeRouteMap();
             initViewer();
+            loadTourSiblings();
         })
         .catch(err => {
             document.getElementById('step-counter').innerText = "Failed to load tour data";
@@ -97,44 +106,375 @@ function loadTourData() {
         });
 }
 
-function panoUrl(item) {
+function createTourState(name, data, metadata = {}) {
+    const suffixMatch = name.match(/__(\d{4})$/);
+    const dataYears = new Set(
+        data
+            .map(item => item && item.capture_year)
+            .filter(year => Number.isInteger(year))
+    );
+    const captureYear = Number.isInteger(metadata.capture_year)
+        ? metadata.capture_year
+        : (suffixMatch ? Number(suffixMatch[1]) : (
+            dataYears.size === 1 ? dataYears.values().next().value : null
+        ));
+    const placeName = typeof metadata.place_name === 'string' && metadata.place_name.trim()
+        ? metadata.place_name.trim()
+        : (suffixMatch ? name.slice(0, -suffixMatch[0].length) : name)
+            .replace(/_/g, ' ').trim();
+    return {
+        name,
+        data,
+        captureYear,
+        placeName,
+        scanId: typeof metadata.scan_id === 'string' ? metadata.scan_id : null,
+        isPrimary: Boolean(metadata.isPrimary),
+        hasViewCopies: Boolean(metadata.hasViewCopies),
+        sceneIds: metadata.isPrimary
+            ? data.map((_, index) => `scene_${index}`)
+            : null,
+        scenesAdded: Boolean(metadata.isPrimary)
+    };
+}
+
+function updateActiveTourTitle() {
+    if (!activeTour) return;
+    const title = activeTour.captureYear == null
+        ? activeTour.placeName
+        : `${activeTour.placeName} — ${activeTour.captureYear}`;
+    document.title = `${title} - StreetView Tour`;
+    document.getElementById('tour-title').textContent = title;
+
+    const activeYear = document.getElementById('active-year');
+    activeYear.hidden = activeTour.captureYear == null;
+    activeYear.textContent = activeTour.captureYear == null
+        ? ''
+        : `${activeTour === primaryTour ? 'A' : 'B'} · ${activeTour.captureYear}`;
+    updateYearComparisonControls();
+}
+
+function updateYearComparisonControls() {
+    const compareButton = document.getElementById('btn-year-compare');
+    const compareSelect = document.getElementById('year-compare-select');
+    const activeOnB = Boolean(comparisonTour && activeTour === comparisonTour);
+    compareButton.hidden = !comparisonTour;
+    compareButton.textContent = activeOnB ? 'A / B (C) · A' : 'A / B (C) · B';
+    compareButton.setAttribute('aria-pressed', String(activeOnB));
+    compareSelect.value = comparisonTour ? comparisonTour.name : '';
+    syncYearComparisonControls();
+}
+
+function syncYearComparisonControls() {
+    const compareSelect = document.getElementById('year-compare-select');
+    const compareButton = document.getElementById('btn-year-compare');
+    compareSelect.disabled = sceneLoading || comparisonLoading;
+    compareButton.disabled = sceneLoading || comparisonLoading || !comparisonTour;
+}
+
+async function loadTourSiblings() {
+    try {
+        const response = await fetch(`/api/tour-siblings?name=${encodeURIComponent(tourName)}`);
+        if (!response.ok) {
+            throw new Error(`Year lookup failed with HTTP ${response.status}.`);
+        }
+        const payload = await response.json();
+        if (payload.current) {
+            primaryTour.captureYear = Number.isInteger(payload.current.capture_year)
+                ? payload.current.capture_year
+                : primaryTour.captureYear;
+            primaryTour.scanId = typeof payload.current.scan_id === 'string'
+                ? payload.current.scan_id
+                : null;
+            primaryTour.placeName = typeof payload.current.place_name === 'string' &&
+                payload.current.place_name.trim()
+                ? payload.current.place_name.trim()
+                : primaryTour.placeName;
+            updateActiveTourTitle();
+        }
+
+        const siblings = Array.isArray(payload.siblings) ? payload.siblings : [];
+        const select = document.getElementById('year-compare-select');
+        comparisonSiblings = new Map();
+        while (select.options.length > 1) {
+            select.remove(1);
+        }
+        siblings.forEach(sibling => {
+            if (typeof sibling.folder_name !== 'string' ||
+                !Number.isInteger(sibling.capture_year)) return;
+            comparisonSiblings.set(sibling.folder_name, sibling);
+            const option = document.createElement('option');
+            option.value = sibling.folder_name;
+            option.textContent = `${sibling.capture_year} (${sibling.count} images)`;
+            select.appendChild(option);
+        });
+        document.getElementById('year-compare-control').hidden = comparisonSiblings.size === 0;
+        updateYearComparisonControls();
+    } catch (error) {
+        console.error('Could not load comparison years:', error);
+    }
+}
+
+function showComparisonMessage(message) {
+    const element = document.getElementById('compare-message');
+    element.textContent = message;
+    element.hidden = false;
+    clearTimeout(compareMessageTimer);
+    compareMessageTimer = setTimeout(() => {
+        element.hidden = true;
+    }, 3500);
+}
+
+function clearComparisonMessage() {
+    clearTimeout(compareMessageTimer);
+    document.getElementById('compare-message').hidden = true;
+}
+
+async function loadComparisonTour(sibling) {
+    const cached = comparisonSiblings.get(sibling.folder_name);
+    if (cached && cached.tour) return cached.tour;
+    const response = await fetch(
+        `/tours/${encodeURIComponent(sibling.folder_name)}/tour_data.json`
+    );
+    if (!response.ok) {
+        throw new Error(`Could not load ${sibling.capture_year} tour data (HTTP ${response.status}).`);
+    }
+    const data = await response.json();
+    if (!Array.isArray(data)) {
+        throw new Error(`${sibling.capture_year} tour data is not a JSON list.`);
+    }
+    const comparison = createTourState(sibling.folder_name, data, {
+        capture_year: sibling.capture_year,
+        place_name: primaryTour.placeName,
+        scan_id: sibling.scan_id,
+        hasViewCopies: data.some(item => Boolean(item && item.view_file))
+    });
+    const scenePrefix = `comparison_${++comparisonSceneSequence}_`;
+    comparison.sceneIds = data.map((_, index) => `${scenePrefix}${index}`);
+    comparison.scenesAdded = false;
+    cached.tour = comparison;
+    return comparison;
+}
+
+function ensureComparisonScenes(tour) {
+    if (tour.isPrimary || tour.scenesAdded) return;
+    tour.data.forEach((item, index) => {
+        viewer.addScene(tour.sceneIds[index], {
+            type: 'equirectangular',
+            panorama: panoUrl(item, tour.name),
+            ignoreGPanoXMP: new URLSearchParams(location.search).has('noxmp'),
+            autoLoad: true
+        });
+    });
+    tour.scenesAdded = true;
+}
+
+function findAlignedIndex(sourceTour, targetTour, sourceIndex) {
+    const sourceItem = sourceTour.data[sourceIndex];
+    if (!sourceItem) return -1;
+    if (sourceTour.scanId && targetTour.scanId &&
+        sourceTour.scanId === targetTour.scanId) {
+        if (!Number.isInteger(sourceItem.route_index)) return -1;
+        const routeMatches = targetTour.data.reduce((matches, item, index) => {
+            if (item && item.route_index === sourceItem.route_index) matches.push(index);
+            return matches;
+        }, []);
+        return routeMatches.length === 1 ? routeMatches[0] : -1;
+    }
+
+    const hasCoordinate = value => value !== null && value !== undefined &&
+        typeof value !== 'boolean' && String(value).trim() !== '';
+    if (!hasCoordinate(sourceItem.lat) || !hasCoordinate(sourceItem.lon)) {
+        return -1;
+    }
+    const sourceLat = Number(sourceItem.lat);
+    const sourceLon = Number(sourceItem.lon);
+    if (!Number.isFinite(sourceLat) || !Number.isFinite(sourceLon) ||
+        sourceLat < -90 || sourceLat > 90 || sourceLon < -180 || sourceLon > 180) {
+        return -1;
+    }
+    let nearestIndex = -1;
+    let nearestDistance = Infinity;
+    targetTour.data.forEach((item, index) => {
+        if (!item || !hasCoordinate(item.lat) || !hasCoordinate(item.lon)) return;
+        const lat = Number(item.lat);
+        const lon = Number(item.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) ||
+            lat < -90 || lat > 90 || lon < -180 || lon > 180) return;
+        const radians = Math.PI / 180;
+        const deltaLat = (lat - sourceLat) * radians;
+        const deltaLon = (lon - sourceLon) * radians;
+        const sourceLatitude = sourceLat * radians;
+        const targetLatitude = lat * radians;
+        const haversine = Math.sin(deltaLat / 2) ** 2 +
+            Math.cos(sourceLatitude) * Math.cos(targetLatitude) *
+            Math.sin(deltaLon / 2) ** 2;
+        const distance = 6371000 * 2 * Math.atan2(
+            Math.sqrt(Math.min(1, haversine)),
+            Math.sqrt(Math.max(0, 1 - haversine))
+        );
+        if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearestIndex = index;
+        }
+    });
+    return nearestDistance <= 12 ? nearestIndex : -1;
+}
+
+function switchActiveTour(targetTour) {
+    if (!viewer || sceneLoading || isTransitioning) return false;
+    const sourceTour = activeTour;
+    const sourceIndex = currentIndex;
+    const targetIndex = findAlignedIndex(sourceTour, targetTour, sourceIndex);
+    if (targetIndex < 0) {
+        showComparisonMessage(
+            `No capture available at this position for ${targetTour.captureYear}.`
+        );
+        return false;
+    }
+
+    ensureComparisonScenes(targetTour);
+    const sourceItem = sourceTour.data[sourceIndex];
+    const targetItem = targetTour.data[targetIndex];
+    const currentPitch = viewer.getPitch();
+    const currentHfov = viewer.getHfov();
+    const currentYaw = viewer.getYaw();
+    const oldHeading = Number(sourceItem.heading);
+    const newHeading = Number(targetItem.heading);
+    const oldHeadingDeg = Number.isFinite(oldHeading) ? oldHeading * 180 / Math.PI : 0;
+    const newHeadingDeg = Number.isFinite(newHeading) ? newHeading * 180 / Math.PI : 0;
+    const worldCompassBearing = (oldHeadingDeg + currentYaw + 360) % 360;
+    const targetYaw = normalizeYaw(worldCompassBearing - newHeadingDeg);
+
+    stopAutopilot();
+    heldKeys.clear();
+    cameraRotationActive = false;
+    comparisonSwitchSource = { tour: sourceTour, index: sourceIndex };
+    comparisonSwitchPending = true;
+    activeTour = targetTour;
+    tourData = targetTour.data;
+    currentIndex = targetIndex;
+    hasViewCopies = targetTour.hasViewCopies;
+    viewerLoaded = false;
+    sceneLoading = true;
+    isTransitioning = true;
+    updatePreloadCache();
+    buildMinimap();
+    updateUI(targetIndex);
+    updateActiveTourTitle();
+    updateHdButton();
+    syncYearComparisonControls();
+    viewer.loadScene(
+        sceneId(targetIndex, targetTour),
+        currentPitch,
+        targetYaw,
+        currentHfov
+    );
+    return true;
+}
+
+function toggleYearComparison() {
+    if (!comparisonTour || comparisonLoading || sceneLoading || isTransitioning) return;
+    const targetTour = activeTour === primaryTour ? comparisonTour : primaryTour;
+    switchActiveTour(targetTour);
+}
+
+async function selectComparisonTour() {
+    const select = document.getElementById('year-compare-select');
+    const selectedName = select.value;
+    if (!selectedName) {
+        if (comparisonTour && activeTour === comparisonTour &&
+            !switchActiveTour(primaryTour)) {
+            select.value = comparisonTour.name;
+            return;
+        }
+        comparisonTour = null;
+        updateYearComparisonControls();
+        return;
+    }
+
+    const sibling = comparisonSiblings.get(selectedName);
+    if (!sibling || comparisonLoading || sceneLoading || isTransitioning) return;
+    const previousComparison = comparisonTour;
+    comparisonLoading = true;
+    syncYearComparisonControls();
+    try {
+        const candidate = await loadComparisonTour(sibling);
+        if (sceneLoading || isTransitioning) {
+            throw new Error('Wait for the current panorama to finish loading.');
+        }
+        if (findAlignedIndex(activeTour, candidate, currentIndex) < 0) {
+            showComparisonMessage(
+                `No capture available at this position for ${candidate.captureYear}.`
+            );
+            select.value = previousComparison ? previousComparison.name : '';
+            return;
+        }
+        comparisonTour = candidate;
+        comparisonLoading = false;
+        updateYearComparisonControls();
+        if (!switchActiveTour(candidate)) {
+            comparisonTour = previousComparison;
+            updateYearComparisonControls();
+        }
+    } catch (error) {
+        comparisonTour = previousComparison;
+        showComparisonMessage(error.message);
+        select.value = previousComparison ? previousComparison.name : '';
+        updateYearComparisonControls();
+    } finally {
+        comparisonLoading = false;
+        syncYearComparisonControls();
+    }
+}
+
+function panoUrl(item, sourceTourName = activeTour ? activeTour.name : tourName) {
     const file = params.get('hd') === '1' ? item.file : (item.view_file || item.file);
     const relativePath = file.replace(/\\/g, '/');
     const encodedPath = relativePath.split('/').map(encodeURIComponent).join('/');
-    return `/tours/${encodeURIComponent(tourName)}/${encodedPath}`;
+    return `/tours/${encodeURIComponent(sourceTourName)}/${encodedPath}`;
+}
+
+function sceneId(index, tour = activeTour) {
+    return tour && Array.isArray(tour.sceneIds)
+        ? tour.sceneIds[index]
+        : `scene_${index}`;
+}
+
+function updateHdButton() {
+    const button = document.getElementById('btn-hd');
+    const hdEnabled = params.get('hd') === '1';
+    if (!hasViewCopies) {
+        button.disabled = true;
+        button.textContent = 'HD (Master)';
+        button.setAttribute('aria-pressed', 'true');
+        button.title = 'This tour has no 8K viewing copies; playing master images.';
+    } else {
+        button.disabled = false;
+        button.textContent = hdEnabled ? 'HD ✓ (Master)' : 'HD';
+        button.setAttribute('aria-pressed', String(hdEnabled));
+        button.title = hdEnabled ? 'Load the viewing copies' : 'Load the full-resolution master';
+    }
 }
 
 function initViewer() {
     const scenes = {};
     tourData.forEach((item, idx) => {
-        scenes["scene_" + idx] = {
+        scenes[sceneId(idx, primaryTour)] = {
             type: "equirectangular",
-            panorama: panoUrl(item),
+            panorama: panoUrl(item, primaryTour.name),
             ignoreGPanoXMP: new URLSearchParams(location.search).has('noxmp'),
             autoLoad: true
         };
     });
 
-    const hdButton = document.getElementById('btn-hd');
-    const hdEnabled = params.get('hd') === '1';
-    if (!hasViewCopies) {
-        hdButton.disabled = true;
-        hdButton.textContent = 'HD (Master)';
-        hdButton.setAttribute('aria-pressed', 'true');
-        hdButton.title = 'This tour has no 8K viewing copies; playing master images.';
-    } else {
-        hdButton.disabled = false;
-        hdButton.textContent = hdEnabled ? 'HD ✓ (Master)' : 'HD';
-        hdButton.setAttribute('aria-pressed', String(hdEnabled));
-        hdButton.title = hdEnabled ? 'Load the viewing copies' : 'Load the full-resolution master';
-    }
+    updateHdButton();
 
     const initialYaw = getRoadForwardYaw(0);
 
     sceneLoading = true;
     viewer = pannellum.viewer('panorama', {
         default: {
-            firstScene: "scene_0",
+            firstScene: sceneId(0, primaryTour),
             yaw: initialYaw,
             pitch: 0,
             hfov: 100,
@@ -188,22 +528,24 @@ function normalizeYaw(deg) {
 function updatePreloadCache() {
     const preloadIndexes = [currentIndex + 1, currentIndex + 2, currentIndex + 3, currentIndex - 1]
         .filter(idx => idx >= 0 && idx < tourData.length);
-    const preloadIndexSet = new Set(preloadIndexes);
+    const tourKey = activeTour ? activeTour.name : tourName;
+    const preloadKeys = new Set(preloadIndexes.map(idx => `${tourKey}:${idx}`));
 
-    for (const [idx, image] of preloadedImages) {
-        if (!preloadIndexSet.has(idx)) {
+    for (const [key, image] of preloadedImages) {
+        if (!preloadKeys.has(key)) {
             image.onload = null;
             image.onerror = null;
             image.removeAttribute('src');
-            preloadedImages.delete(idx);
+            preloadedImages.delete(key);
         }
     }
 
     preloadIndexes.forEach(idx => {
-        if (preloadedImages.has(idx)) return;
+        const key = `${tourKey}:${idx}`;
+        if (preloadedImages.has(key)) return;
 
         const image = new Image();
-        preloadedImages.set(idx, image);
+        preloadedImages.set(key, image);
         image.src = panoUrl(tourData[idx]);
     });
 }
@@ -235,7 +577,7 @@ function goToStep(targetIdx, useZoomEffect = true) {
         updatePreloadCache();
         viewerLoaded = false;
         sceneLoading = true;
-        viewer.loadScene("scene_" + targetIdx, currentPitch, targetYaw, currentHfov);
+        viewer.loadScene(sceneId(targetIdx), currentPitch, targetYaw, currentHfov);
         updateUI(targetIdx);
         setTimeout(() => {
             isTransitioning = false;
@@ -653,6 +995,14 @@ function fadeTransitionOverlay() {
 function handleViewerLoad() {
     sceneLoading = false;
     viewerLoaded = true;
+    if (comparisonSwitchPending) {
+        comparisonSwitchPending = false;
+        comparisonSwitchSource = null;
+        isTransitioning = false;
+        clearComparisonMessage();
+        updateActiveTourTitle();
+    }
+    syncYearComparisonControls();
     syncCameraTargets();
     lastCameraFrameAt = performance.now();
     fadeTransitionOverlay();
@@ -672,6 +1022,22 @@ function handleViewerError(error) {
     sceneLoading = false;
     console.error('Panorama scene failed to load:', error);
     clearTransitionOverlay();
+    if (comparisonSwitchPending && comparisonSwitchSource) {
+        activeTour = comparisonSwitchSource.tour;
+        tourData = activeTour.data;
+        currentIndex = comparisonSwitchSource.index;
+        hasViewCopies = activeTour.hasViewCopies;
+        comparisonSwitchPending = false;
+        comparisonSwitchSource = null;
+        isTransitioning = false;
+        updatePreloadCache();
+        buildMinimap();
+        updateUI(currentIndex);
+        updateActiveTourTitle();
+        updateHdButton();
+        showComparisonMessage('Could not load the selected year panorama.');
+    }
+    syncYearComparisonControls();
     viewerLoaded = viewer.isLoaded();
     if (isAutopilotPlaying && autopilotWaitingForSceneLoad) {
         stopAutopilot();
@@ -749,7 +1115,7 @@ function animateCameraFrame(timestamp) {
             viewerLoaded = false;
             sceneLoading = true;
             autopilotWaitingForSceneLoad = true;
-            viewer.loadScene("scene_" + nextIndex, targetPitch, targetYaw, autopilotBaseHfov);
+            viewer.loadScene(sceneId(nextIndex), targetPitch, targetYaw, autopilotBaseHfov);
             updateUI(nextIndex);
 
             if (nextIndex >= tourData.length - 1) {
@@ -854,8 +1220,15 @@ function setupControls() {
 
     document.getElementById('btn-sway').addEventListener('click', toggleSway);
     document.getElementById('btn-fullscreen').addEventListener('click', toggleFullscreen);
+    document.getElementById('year-compare-select').addEventListener(
+        'change', selectComparisonTour
+    );
+    document.getElementById('btn-year-compare').addEventListener(
+        'click', toggleYearComparison
+    );
     document.getElementById('btn-hd').addEventListener('click', () => {
         const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('tour', activeTour.name);
         if (nextUrl.searchParams.get('hd') === '1') {
             nextUrl.searchParams.delete('hd');
         } else {
@@ -875,7 +1248,11 @@ function setupControls() {
             return;
         }
 
-        if (e.key === "w" || e.key === "W" || e.key === "PageUp") {
+        if (e.key === 'c' || e.key === 'C') {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleYearComparison();
+        } else if (e.key === "w" || e.key === "W" || e.key === "PageUp") {
             e.preventDefault();
             e.stopPropagation();
             stopAutopilot();

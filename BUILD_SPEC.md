@@ -224,7 +224,7 @@ Do them in this order. Commit after each card.
 - [x] **R2** resume and retry
 - [x] **R3** verify tour
 - [ ] **V3** own renderer (only if needed)
-- [ ] **C1** compare years
+- [x] **C1** compare years
 - [ ] **M1b** documentation
 - [ ] **M2** optional extras
 
@@ -619,7 +619,7 @@ It is optional for readers: legacy tours do not have it.
 
 ### Later
 
-#### C1. Compare two years
+#### C1. Compare two years [x]
 - Only for tours of the same `place_name`. Align by `route_index` when both have the same `scan_id`; otherwise by nearest coordinates within 12 m.
 - A/B toggle (key **C**, currently unused): keep the same compass direction (`yaw = normalizeYaw(worldBearing - headingDeg)`) and zoom. Respect the `sceneLoading` guard.
 - No capture at this position in the other year: say so. Never substitute.

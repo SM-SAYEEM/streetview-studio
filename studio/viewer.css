@@ -65,8 +65,11 @@ body.zen-mode {
     font-size: 13px;
     z-index: 1000;
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     align-items: center;
     gap: 10px;
+    max-width: calc(100vw - 24px);
     border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
@@ -117,6 +120,79 @@ body.zen-mode {
 #btn-hd:disabled {
     opacity: 1;
     cursor: default;
+}
+
+.active-year {
+    color: #fcd34d;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.year-compare-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #cbd5e1;
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.year-compare-control[hidden] {
+    display: none;
+}
+
+#year-compare-select,
+#btn-year-compare {
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #f8fafc;
+    border-radius: 12px;
+    padding: 5px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+#year-compare-select {
+    max-width: 130px;
+}
+
+#year-compare-select option {
+    background: #181b22;
+    color: #fff;
+}
+
+#btn-year-compare {
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+#btn-year-compare:hover:not(:disabled),
+#btn-year-compare[aria-pressed="true"] {
+    background: #3b82f6;
+}
+
+#year-compare-select:disabled,
+#btn-year-compare:disabled {
+    opacity: 0.45;
+    cursor: wait;
+}
+
+.compare-message {
+    position: fixed;
+    top: 66px;
+    left: 50%;
+    z-index: 1100;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 32px);
+    padding: 7px 12px;
+    border: 1px solid rgba(251, 191, 36, 0.4);
+    border-radius: 9px;
+    background: rgba(15, 17, 22, 0.9);
+    color: #fde68a;
+    font-size: 12px;
+    text-align: center;
+    pointer-events: none;
 }
 
 /* ডানপাশের স্ক্রলযোগ্য মিনিম্যাপ (সর্বোচ্চ ~২২টি দাগ দেখাবে, বাকি স্ক্রল হবে) */

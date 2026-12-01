@@ -234,6 +234,34 @@ def load_tour_info(tour_path):
         raise ValueError("Tour info must be a JSON object.")
     return info
 
+def tour_base_name(tour_name):
+    return re.sub(r"__\d{4}$", "", tour_name)
+
+def tour_capture_year(tour_name, tour_info, tour_data=None):
+    year = tour_info.get("capture_year")
+    if isinstance(year, int) and not isinstance(year, bool):
+        return year
+    folder_year = re.search(r"__(\d{4})$", tour_name)
+    if folder_year:
+        return int(folder_year.group(1))
+    years = {
+        entry.get("capture_year")
+        for entry in (tour_data or [])
+        if isinstance(entry, dict)
+        and isinstance(entry.get("capture_year"), int)
+        and not isinstance(entry.get("capture_year"), bool)
+    }
+    return next(iter(years)) if len(years) == 1 else None
+
+def tours_share_place(first_name, first_info, second_name, second_info):
+    first_place = first_info.get("place_name")
+    second_place = second_info.get("place_name")
+    if isinstance(first_place, str) and first_place.strip() and \
+            isinstance(second_place, str) and second_place.strip():
+        if first_place.strip().casefold() == second_place.strip().casefold():
+            return True
+    return tour_base_name(first_name).casefold() == tour_base_name(second_name).casefold()
+
 def verify_tour_worker(status, cancel, tour_name, tour_path):
     issues = []
 
@@ -1743,6 +1771,87 @@ class StudioHandler(SimpleHTTPRequestHandler):
             if result is None:
                 return self.send_json({"ok": False, "error": "Scan result not found or expired."}, 404)
             self.send_json(result)
+        elif parsed.path == "/api/tour-siblings":
+            tour_name = parse_qs(parsed.query).get("name", [""])[0].strip()
+            if not tour_name:
+                return self.send_json({"ok": False, "error": "A tour name is required."}, 400)
+            try:
+                tour_path = safe_tour_path(tour_name)
+            except ValueError as error:
+                return self.send_json({"ok": False, "error": str(error)}, 400)
+            if not os.path.isdir(tour_path):
+                return self.send_json({"ok": False, "error": "Tour folder not found."}, 404)
+
+            def read_tour_data(folder):
+                data_path = os.path.join(folder, "tour_data.json")
+                if not tour_file_exists(folder, "tour_data.json"):
+                    return []
+                try:
+                    with open(data_path, "r", encoding="utf-8") as data_file:
+                        data = json.load(data_file)
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    return []
+                return data if isinstance(data, list) else []
+
+            try:
+                current_info = (
+                    load_tour_info(tour_path)
+                    if tour_file_exists(tour_path, "tour_info.json") else {}
+                )
+            except (OSError, ValueError):
+                current_info = {}
+            current_data = read_tour_data(tour_path)
+            current_year = tour_capture_year(tour_name, current_info, current_data)
+            siblings = []
+            if current_year is not None:
+                for sibling_name in sorted(os.listdir(TOURS_DIR)):
+                    if sibling_name == tour_name:
+                        continue
+                    try:
+                        sibling_path = safe_tour_path(sibling_name)
+                    except ValueError:
+                        continue
+                    if not os.path.isdir(sibling_path):
+                        continue
+                    sibling_data_path = os.path.join(sibling_path, "tour_data.json")
+                    sibling_info_path = os.path.join(sibling_path, "tour_info.json")
+                    if not os.path.isfile(sibling_data_path) and not os.path.isfile(sibling_info_path):
+                        continue
+                    try:
+                        sibling_info = (
+                            load_tour_info(sibling_path)
+                            if tour_file_exists(sibling_path, "tour_info.json") else {}
+                        )
+                    except (OSError, ValueError):
+                        sibling_info = {}
+                    sibling_data = read_tour_data(sibling_path)
+                    sibling_year = tour_capture_year(
+                        sibling_name, sibling_info, sibling_data
+                    )
+                    if (sibling_year is None or sibling_year == current_year
+                            or not tours_share_place(
+                                tour_name, current_info, sibling_name, sibling_info
+                            )):
+                        continue
+                    scan_id = sibling_info.get("scan_id")
+                    siblings.append({
+                        "folder_name": sibling_name,
+                        "capture_year": sibling_year,
+                        "count": len(sibling_data),
+                        "scan_id": scan_id if isinstance(scan_id, str) else None
+                    })
+            siblings.sort(key=lambda item: (item["capture_year"], item["folder_name"].casefold()))
+            current_scan_id = current_info.get("scan_id")
+            current_place_name = current_info.get("place_name")
+            self.send_json({
+                "current": {
+                    "folder_name": tour_name,
+                    "capture_year": current_year,
+                    "place_name": current_place_name if isinstance(current_place_name, str) else None,
+                    "scan_id": current_scan_id if isinstance(current_scan_id, str) else None
+                },
+                "siblings": siblings
+            })
         elif parsed.path == "/api/tours":
             tours = []
             for name in sorted(os.listdir(TOURS_DIR)):
@@ -1803,6 +1912,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                         for field in ("capture_year", "place_name", "state"):
                             if field in tour_info:
                                 tour[field] = tour_info[field]
+                        capture_year = tour_capture_year(name, tour_info, data)
+                        if capture_year is not None:
+                            tour["capture_year"] = capture_year
+                            if not isinstance(tour.get("place_name"), str) or not tour["place_name"].strip():
+                                tour["place_name"] = tour_base_name(name).replace("_", " ").strip()
                         tours.append(tour)
                     except Exception:
                         pass
