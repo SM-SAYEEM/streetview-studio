@@ -222,7 +222,7 @@ Do them in this order. Commit after each card.
 - [x] **H6** show the year in library and viewer
 - [x] **Q1** route preview and via points
 - [x] **R2** resume and retry
-- [ ] **R3** verify tour
+- [x] **R3** verify tour
 - [ ] **V3** own renderer (only if needed)
 - [ ] **C1** compare years
 - [ ] **M1b** documentation
@@ -710,5 +710,5 @@ In-app ZIP anything; cloud upload/sync; accounts; public sharing; country-wide c
 - The owner's PC, GPU, browser, and the Windows `.exe`.
 - One quality-95 sample measured 27,977,819 bytes at 16384×8192; image-size variability and tour-size estimates remain unverified.
 - `tkinter` folder dialog under a threaded server (R1).
-- Cards marked as design only (H5-H6, Q1, R3, C1, and the wiring for R1, V2, V3) have no tested implementation.
+- Cards marked as design only (H5-H6, Q1, C1, and the wiring for R1, V2, V3) have no tested implementation.
 - The cards have not been tried with a weaker AI.

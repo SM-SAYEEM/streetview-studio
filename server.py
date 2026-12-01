@@ -234,6 +234,232 @@ def load_tour_info(tour_path):
         raise ValueError("Tour info must be a JSON object.")
     return info
 
+def verify_tour_worker(status, cancel, tour_name, tour_path):
+    issues = []
+
+    def report(filename, message):
+        issues.append({"file": filename, "message": message})
+
+    data_path = os.path.join(tour_path, "tour_data.json")
+    tour_data = None
+    if not os.path.isfile(data_path):
+        report("tour_data.json", "File is missing.")
+    else:
+        try:
+            with open(data_path, "r", encoding="utf-8") as data_file:
+                tour_data = json.load(data_file)
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            report("tour_data.json", f"Could not parse JSON: {error}")
+        else:
+            if not isinstance(tour_data, list):
+                report("tour_data.json", "Expected a JSON list.")
+                tour_data = None
+
+    info_path = os.path.join(tour_path, "tour_info.json")
+    tour_info = {}
+    if os.path.isfile(info_path):
+        try:
+            tour_info = load_tour_info(tour_path)
+        except (OSError, UnicodeError, ValueError) as error:
+            report("tour_info.json", f"Could not read tour metadata: {error}")
+
+    expected_years = []
+    folder_year = re.search(r"__(\d{4})$", os.path.basename(tour_path))
+    if folder_year:
+        expected_years.append(("folder name", int(folder_year.group(1))))
+    if "capture_year" in tour_info:
+        info_year = tour_info["capture_year"]
+        if isinstance(info_year, int) and not isinstance(info_year, bool):
+            expected_years.append(("tour_info.json", info_year))
+        else:
+            report("tour_info.json", "capture_year must be an integer.")
+    if len({year for _, year in expected_years}) > 1:
+        report("tour_info.json", "Folder name and tour_info.json specify different capture years.")
+
+    image_count = len(tour_data) if tour_data is not None else 0
+    checked_images = 0
+    processed_entries = 0
+    if tour_data is not None:
+        update_job_status(
+            status, total=image_count, current=0,
+            message=f"Checking {image_count} tour entries..."
+        )
+        has_route_indices = any(
+            isinstance(entry, dict) and "route_index" in entry for entry in tour_data
+        )
+        seen_files = {}
+        seen_ids = {}
+        previous_route_index = None
+        for index, entry in enumerate(tour_data):
+            if cancel.is_set():
+                break
+            processed_entries = index + 1
+            label = f"entry {index + 1}"
+            if not isinstance(entry, dict):
+                report(label, "Entry must be a JSON object.")
+                update_job_status(status, current=index + 1)
+                continue
+
+            filename = entry.get("file")
+            if isinstance(filename, str) and filename:
+                label = filename
+            for field in ("id", "file", "lat", "lon", "heading", "links"):
+                if field not in entry:
+                    report(label, f"Missing required legacy field '{field}'.")
+
+            if isinstance(filename, str) and filename:
+                file_key = filename.replace("\\", "/").casefold()
+                if file_key in seen_files:
+                    report(filename, f"Duplicate file name also used by entry {seen_files[file_key]}.")
+                else:
+                    seen_files[file_key] = index + 1
+
+            pano_id = entry.get("id")
+            if "id" in entry:
+                try:
+                    id_key = json.dumps(pano_id, sort_keys=True, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    id_key = repr(pano_id)
+                if id_key in seen_ids:
+                    report(label, f"Duplicate panorama ID also used by entry {seen_ids[id_key]}.")
+                else:
+                    seen_ids[id_key] = index + 1
+
+            if has_route_indices:
+                route_index = entry.get("route_index")
+                if (not isinstance(route_index, int) or isinstance(route_index, bool)):
+                    report(label, "route_index must be an integer when used in this tour.")
+                elif previous_route_index is not None and route_index <= previous_route_index:
+                    report(label, "route_index must be strictly increasing.")
+                else:
+                    previous_route_index = route_index
+
+            for source, expected_year in expected_years:
+                entry_year = entry.get("capture_year")
+                if (not isinstance(entry_year, int) or isinstance(entry_year, bool)
+                        or entry_year != expected_year):
+                    report(
+                        label,
+                        f"capture_year does not match {source} ({expected_year})."
+                    )
+
+            if isinstance(filename, str) and filename:
+                if not tour_file_exists(tour_path, filename):
+                    report(filename, "Image file is missing or its path escapes the tour folder.")
+                else:
+                    image_path = os.path.join(tour_path, filename)
+                    try:
+                        with Image.open(image_path) as image:
+                            image.load()
+                            actual_size = image.size
+                        checked_images += 1
+                        for dimension, actual in (
+                            ("width", actual_size[0]), ("height", actual_size[1])
+                        ):
+                            if dimension in entry and entry[dimension] != actual:
+                                report(
+                                    filename,
+                                    f"Stored {dimension} {entry[dimension]} does not match image {dimension} {actual}."
+                                )
+                    except Exception as error:
+                        report(filename, f"Image cannot be fully decoded: {error}")
+
+            if "view_file" in entry:
+                view_file = entry.get("view_file")
+                if not tour_file_exists(tour_path, view_file):
+                    report(
+                        filename if isinstance(filename, str) and filename else label,
+                        f"view_file {view_file!r} is missing or its path escapes the tour folder."
+                    )
+
+            update_job_status(
+                status, current=index + 1,
+                message=f"Checking {label} ({index + 1}/{image_count})..."
+            )
+
+    if tour_info.get("state") == "complete":
+        plan = tour_info.get("plan")
+        if not isinstance(plan, list):
+            report("tour_info.json", "state is complete but the saved plan is missing or invalid.")
+        else:
+            data_entries = tour_data if isinstance(tour_data, list) else []
+            if len(plan) != len(data_entries):
+                report(
+                    "tour_info.json",
+                    f"Complete plan has {len(plan)} items but tour_data.json has {len(data_entries)} entries."
+                )
+            unfinished = [
+                item for item in plan
+                if not isinstance(item, dict) or item.get("status") != "done"
+            ]
+            for item in unfinished:
+                plan_file = item.get("file") if isinstance(item, dict) else None
+                report(
+                    plan_file if isinstance(plan_file, str) else "tour_info.json",
+                    "Complete tour plan contains an item whose status is not 'done'."
+                )
+
+            for item in plan:
+                if not isinstance(item, dict):
+                    continue
+                plan_file = item.get("file")
+                if not tour_file_exists(tour_path, plan_file):
+                    report(
+                        plan_file if isinstance(plan_file, str) else "tour_info.json",
+                        "Complete tour plan references a missing image file."
+                    )
+                elif not any(
+                    isinstance(entry, dict) and entry.get("id") == item.get("id")
+                    and entry.get("file") == plan_file
+                    for entry in data_entries
+                ):
+                    report(
+                        plan_file,
+                        "Complete plan item has no matching tour_data.json entry."
+                    )
+
+            try:
+                actual_image_count = sum(
+                    1 for name in os.listdir(tour_path)
+                    if name.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+                    and os.path.isfile(os.path.join(tour_path, name))
+                )
+            except OSError as error:
+                report("tour_info.json", f"Could not count tour image files: {error}")
+            else:
+                if actual_image_count != len(plan):
+                    report(
+                        "tour_info.json",
+                        f"Complete plan has {len(plan)} items but the tour folder contains "
+                        f"{actual_image_count} image files."
+                    )
+
+    resumable = False
+    if tour_info.get("state") != "complete":
+        try:
+            load_history_resume_context(tour_name, tour_path)
+            resumable = True
+        except (OSError, ValueError, UnicodeError, json.JSONDecodeError):
+            pass
+
+    cancelled = cancel.is_set()
+    result = {
+        "healthy": not issues and not cancelled,
+        "image_count": image_count,
+        "checked_images": checked_images,
+        "checked_entries": processed_entries,
+        "issues": issues,
+        "resumable": resumable,
+        "cancelled": cancelled
+    }
+    if cancelled:
+        message = f"Verification cancelled after {processed_entries} of {image_count} entries."
+    elif issues:
+        message = f"Verification found {len(issues)} issue(s)."
+    else:
+        message = f"Verified: All {image_count} images and metadata are healthy."
+    update_job_status(status, result=result, message=message)
+
 def is_year_tour(tour_info, tour_data):
     return tour_info.get("capture_year") is not None or any(
         isinstance(entry, dict) and entry.get("capture_year") is not None
@@ -1527,18 +1753,25 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     os.path.isfile(json_file) or os.path.isfile(info_file)
                 ):
                     try:
+                        data_read_error = False
                         if os.path.isfile(json_file):
-                            with open(json_file, "r", encoding="utf-8") as f:
-                                data = json.load(f)
-                            if not isinstance(data, list):
-                                continue
+                            try:
+                                with open(json_file, "r", encoding="utf-8") as f:
+                                    data = json.load(f)
+                            except (OSError, UnicodeError, json.JSONDecodeError):
+                                data = []
+                                data_read_error = True
+                            else:
+                                if not isinstance(data, list):
+                                    data = []
+                                    data_read_error = True
                         else:
                             data = []
                         try:
                             tour_info = load_tour_info(t_path)
                         except (OSError, ValueError):
                             tour_info = {}
-                        if not data and not tour_info:
+                        if not data and not tour_info and not data_read_error:
                             continue
 
                         has_view_copies, needs_view_copies = tour_view_copy_flags(t_path, data)
@@ -1941,6 +2174,25 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 history_resume_worker(status, cancel, name, tour_path)
 
             if not jobs.start_job("history_resume", name, work):
+                return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
+            self.send_json({"ok": True})
+
+        elif parsed.path == "/api/verify":
+            tour_name = payload.get("name")
+            if not isinstance(tour_name, str) or not tour_name.strip():
+                return self.send_json({"ok": False, "error": "A tour name is required."}, 400)
+            tour_name = tour_name.strip()
+            try:
+                tour_path = safe_tour_path(tour_name)
+            except ValueError as error:
+                return self.send_json({"ok": False, "error": str(error)}, 400)
+            if not os.path.isdir(tour_path):
+                return self.send_json({"ok": False, "error": "Tour folder not found."}, 404)
+
+            def work(status, cancel):
+                verify_tour_worker(status, cancel, tour_name, tour_path)
+
+            if not jobs.start_job("verify", tour_name, work):
                 return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
             self.send_json({"ok": True})
 

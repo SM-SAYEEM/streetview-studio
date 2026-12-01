@@ -302,8 +302,9 @@ class HistoricalDownload(unittest.TestCase):
         ]
         full.depth = object()
 
-        def skipped_download(_pano, _path, zoom, _quality):
+        def skipped_download(_pano, _path, zoom, quality):
             self.assertEqual(zoom, 0)
+            self.assertEqual(quality, 95)
             return "skipped"
 
         def write_depth(_depth, path):

@@ -40,6 +40,7 @@ let routePreviewDrag = null;
 let activeJob = false;
 let availableDiskBytes = null;
 let seenFinishedTours = new Set();
+const tourVerificationResults = new Map();
 
 const zoomQualityNames = {
     3: 'Medium',
@@ -874,6 +875,13 @@ async function refreshServerStatus() {
         availableDiskBytes = st.free_bytes !== null && Number.isFinite(Number(st.free_bytes))
             ? Number(st.free_bytes)
             : null;
+        if (st.kind === 'verify' && st.result && typeof st.tour_name === 'string') {
+            const previous = tourVerificationResults.get(st.tour_name);
+            if (JSON.stringify(previous) !== JSON.stringify(st.result)) {
+                tourVerificationResults.set(st.tour_name, st.result);
+                loadTours();
+            }
+        }
         setEngineStatus(st.active ? 'downloading' : 'ready');
         updateProgressCounts(st.counts, st.total);
         updateYearDownloadControls();
@@ -1048,8 +1056,10 @@ function renderTours(tours) {
         const card = el('div', 'tour-item');
         const meta = el('div', 'tour-meta');
         const isYearTour = t.capture_year != null;
+        const verification = tourVerificationResults.get(t.name);
         meta.appendChild(el('h3', '', isYearTour ? `${t.place_name || t.name} — ${t.capture_year}` : t.name));
-        if (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') {
+        if ((Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') ||
+            (verification && verification.resumable)) {
             meta.appendChild(el('span', 'tour-state-badge', 'Incomplete'));
         }
 
@@ -1079,9 +1089,11 @@ function renderTours(tours) {
             return node;
         };
         button('Open Viewer', 'primary', () => openViewer(t.name));
+        const verifyButton = button('Verify', 'secondary', () => verifyTour(t.name, verifyButton));
+        verifyButton.disabled = activeJob;
         if (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') {
             const resumeButton = button(
-                'Resume',
+                'Resume / Repair',
                 'secondary',
                 () => resumeHistoryTour(t.name, resumeButton)
             );
@@ -1108,8 +1120,68 @@ function renderTours(tours) {
         button('Delete', 'danger', () => deleteTour(t.name));
 
         card.append(meta, actions);
+        if (verification) {
+            const result = el(
+                'div',
+                `verify-result ${verification.healthy ? 'verify-result-success' : 'verify-result-error'}`
+            );
+            if (verification.cancelled) {
+                result.appendChild(el(
+                    'p', '',
+                    `Verification cancelled after ${verification.checked_images} of ${verification.image_count} images.`
+                ));
+            } else if (verification.healthy) {
+                result.appendChild(el(
+                    'p', '',
+                    `Verified: All ${verification.image_count} images and metadata are healthy`
+                ));
+            } else {
+                result.appendChild(el(
+                    'p', 'verify-result-heading',
+                    `Verification found ${(verification.issues || []).length} issue(s):`
+                ));
+                const issueList = el('ul', 'verify-issues');
+                (verification.issues || []).forEach(issue => {
+                    issueList.appendChild(el('li', '', `${issue.file}: ${issue.message}`));
+                });
+                result.appendChild(issueList);
+            }
+            if (verification.resumable) {
+                result.appendChild(el(
+                    'p', 'verify-resume-hint',
+                    'This tour is resumable. Use the separate “Resume / Repair” button to repair it.'
+                ));
+            }
+            card.appendChild(result);
+        }
         toursList.appendChild(card);
     });
+}
+
+async function verifyTour(tourName, button) {
+    button.disabled = true;
+    let jobStarted = false;
+    try {
+        const response = await fetch('/api/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: tourName })
+        });
+        const data = await readJsonResponse(response);
+        if (!response.ok || !data.ok) {
+            throw new Error(data.error || `Could not verify ${tourName} (HTTP ${response.status}).`);
+        }
+        tourVerificationResults.delete(tourName);
+        const oldResult = button.closest('.tour-item').querySelector('.verify-result');
+        if (oldResult) oldResult.remove();
+        jobStarted = true;
+        activeJob = true;
+        startProgressPolling();
+    } catch (error) {
+        alert(error.message);
+    } finally {
+        if (!jobStarted) button.disabled = false;
+    }
 }
 
 async function toggleViewCopies(tourName, button, hasViewCopies) {
