@@ -891,13 +891,16 @@ class EndpointTests(unittest.TestCase):
         self.assertFalse(os.path.exists(tour))
         self.assertTrue(os.path.isdir(os.path.join(self.dir, "Renamed")))
 
-    def test_interim_delete_prompt_uses_safe_endpoint(self):
+    def test_typed_removal_uses_safe_endpoints(self):
         with open(
             os.path.join(server.BASE_DIR, "studio", "studio.js"),
             encoding="utf-8"
         ) as file:
             source = file.read()
-        self.assertIn("Type DELETE TOUR to permanently delete", source)
-        self.assertIn("fetch('/api/tour/remove'", source)
-        self.assertIn('action: "delete", confirm', source)
+        self.assertIn("async function requestRemoval(t)", source)
+        self.assertIn("askTypedConfirm({", source)
+        self.assertIn("phrase: 'DELETE TOUR'", source)
+        self.assertIn("fetch(endpoint", source)
+        self.assertIn("const endpoint = isOffloaded ? '/api/catalog/remove' : '/api/tour/remove';", source)
+        self.assertNotIn("async function deleteTour(", source)
         self.assertNotIn("fetch('/api/delete'", source)

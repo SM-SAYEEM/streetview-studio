@@ -21,6 +21,14 @@ const progressPercent = document.getElementById('progress-percent');
 const progressFill = document.getElementById('progress-fill');
 const btnCancel = document.getElementById('btn-cancel');
 const toursList = document.getElementById('tours-list');
+const librarySearch = document.getElementById('library-search');
+const libraryCount = document.getElementById('library-count');
+const catalogStatusLine = document.getElementById('catalog-status');
+const catalogImportButton = document.getElementById('catalog-import-button');
+const catalogImportFile = document.getElementById('catalog-import-file');
+const catalogImportResult = document.getElementById('catalog-import-result');
+const catalogDamagedWarning = document.getElementById('catalog-damaged-warning');
+const catalogRepairButton = document.getElementById('catalog-repair-button');
 const scanQuality = document.getElementById('scan-quality');
 const scanQualityWarning = document.getElementById('scan-quality-warning');
 
@@ -40,6 +48,11 @@ let routePreviewDrag = null;
 let activeJob = false;
 let availableDiskBytes = null;
 let seenFinishedTours = new Set();
+let libraryQuery = '';
+let catalogSyncChecked = false;
+let settingsReadyPromise = Promise.resolve();
+let savedToursOnDisk = [];
+let savedToursOffloaded = [];
 const tourVerificationResults = new Map();
 
 const zoomQualityNames = {
@@ -49,10 +62,36 @@ const zoomQualityNames = {
 };
 
 window.addEventListener('DOMContentLoaded', () => {
+    UiState.makeCollapsible(
+        'section:saved-tours',
+        document.getElementById('saved-tours-toggle'),
+        document.getElementById('saved-tours-body'),
+        false
+    );
+    librarySearch.addEventListener('input', event => {
+        if (!event.isComposing) updateLibraryQuery(librarySearch.value);
+    });
+    librarySearch.addEventListener('compositionend', () => {
+        updateLibraryQuery(librarySearch.value);
+    });
+    librarySearch.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && librarySearch.value) {
+            event.preventDefault();
+            librarySearch.value = '';
+            updateLibraryQuery('');
+        }
+    });
+    catalogImportButton.addEventListener('click', () => catalogImportFile.click());
+    catalogImportFile.addEventListener('change', () => {
+        const file = catalogImportFile.files && catalogImportFile.files[0];
+        catalogImportFile.value = '';
+        if (file) importCatalogFile(file);
+    });
+    catalogRepairButton.addEventListener('click', repairCatalog);
+    settingsReadyPromise = loadSettings();
     loadTours();
     refreshServerStatus();
     statusPollTimer = setInterval(refreshServerStatus, 1500);
-    loadSettings();
 });
 
 btnRefresh.addEventListener('click', loadTours);
@@ -986,12 +1025,135 @@ function renderHistoryDownloadResults(result, isResume = false) {
 async function loadTours() {
     try {
         const res = await fetch('/api/tours');
-        const data = await res.json();
-        const tours = data.tours || [];
-        renderTours(tours);
+        const data = await readJsonResponse(res);
+        if (!res.ok) throw new Error(data.error || `Could not load tours (HTTP ${res.status}).`);
+        const tours = Array.isArray(data.tours) ? data.tours : [];
+        const offloaded = Array.isArray(data.offloaded) ? data.offloaded : [];
+        const catalog = data.catalog || { state: 'missing', count: 0, dirty: false };
+        savedToursOnDisk = tours;
+        savedToursOffloaded = offloaded;
+        renderCatalogTools(catalog, offloaded);
+        if (!catalogSyncChecked) {
+            catalogSyncChecked = true;
+            if (catalog.dirty && catalog.state !== 'damaged') {
+                await settingsReadyPromise;
+                if (!document.body.classList.contains('read-only')) {
+                    try {
+                        const syncResponse = await fetch('/api/catalog/sync', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({})
+                        });
+                        const syncData = await readJsonResponse(syncResponse);
+                        if (syncResponse.ok && syncData.ok) {
+                            await loadTours();
+                            return;
+                        }
+                        console.warn("Could not sync the tour catalog.", syncData.error || syncResponse.status);
+                    } catch (error) {
+                        console.warn("Could not sync the tour catalog.", error);
+                    }
+                }
+            }
+        }
+        renderTours(tours, offloaded);
         setupDynamicBackground(tours);
     } catch (err) {
-        toursList.innerHTML = `<p class="muted">Failed to load tours.</p>`;
+        toursList.replaceChildren();
+        const message = document.createElement('p');
+        message.className = 'muted';
+        message.textContent = 'Failed to load tours.';
+        toursList.appendChild(message);
+    }
+}
+
+function renderCatalogTools(catalog, offloaded) {
+    const count = Number.isFinite(Number(catalog.count)) ? Number(catalog.count) : 0;
+    catalogStatusLine.textContent = `Catalog: ${count} tours, ${offloaded.length} offloaded`;
+    catalogDamagedWarning.classList.toggle('hidden', catalog.state !== 'damaged');
+    const readOnly = document.body.classList.contains('read-only');
+    catalogImportButton.hidden = readOnly;
+    catalogRepairButton.hidden = readOnly;
+}
+
+function updateLibraryQuery(query) {
+    libraryQuery = query;
+    renderTours(savedToursOnDisk, savedToursOffloaded);
+}
+
+function clearLibrarySearch() {
+    librarySearch.value = '';
+    updateLibraryQuery('');
+    librarySearch.focus();
+}
+
+function importCatalogFile(file) {
+    if (file.size > 5 * 1024 * 1024) {
+        alert('Catalog files must be no larger than 5 MB.');
+        return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => alert('Could not read the selected catalog file.');
+    reader.onload = async () => {
+        let documentData;
+        try {
+            documentData = JSON.parse(String(reader.result));
+        } catch (error) {
+            alert(`Invalid catalog JSON: ${error.message}`);
+            return;
+        }
+
+        try {
+            const response = await fetch('/api/catalog/import', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ document: documentData })
+            });
+            const data = await readJsonResponse(response);
+            if (!response.ok || !data.ok) {
+                throw new Error(data.error || `Catalog import failed (HTTP ${response.status}).`);
+            }
+            const summary = `Added ${data.added}, kept ${data.kept_local} local, skipped ${data.skipped}`;
+            catalogImportResult.textContent = summary;
+            alert(summary);
+            await loadTours();
+        } catch (error) {
+            alert(error.message || 'Could not import catalog.');
+        }
+    };
+    reader.readAsText(file);
+}
+
+async function repairCatalog() {
+    catalogRepairButton.disabled = true;
+    let repaired = false;
+    try {
+        const repairResponse = await fetch('/api/catalog/repair', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'move_aside' })
+        });
+        const repairData = await readJsonResponse(repairResponse);
+        if (!repairResponse.ok || !repairData.ok) {
+            throw new Error(repairData.error || `Catalog repair failed (HTTP ${repairResponse.status}).`);
+        }
+        repaired = true;
+        const syncResponse = await fetch('/api/catalog/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        });
+        const syncData = await readJsonResponse(syncResponse);
+        if (!syncResponse.ok || !syncData.ok) {
+            throw new Error(syncData.error || `Catalog sync failed (HTTP ${syncResponse.status}).`);
+        }
+        catalogSyncChecked = true;
+    } catch (error) {
+        alert(error.message || 'Could not repair catalog.');
+    } finally {
+        if (repaired) await loadTours();
+        catalogRepairButton.disabled = false;
     }
 }
 
@@ -1039,12 +1201,14 @@ async function setupDynamicBackground(tours) {
     }, bgSlideIntervalMs);
 }
 
-function renderTours(tours) {
-    if (tours.length === 0) {
-        toursList.innerHTML = '<p class="muted">No saved tours yet. Paste links above to create your first tour!</p>';
-        return;
-    }
-    toursList.innerHTML = '';
+function renderTours(tours, offloaded = []) {
+    const items = [
+        ...tours.map(tour => ({ ...tour, offloaded: false })),
+        ...offloaded.map(entry => ({ ...entry, name: entry.key, offloaded: true }))
+    ];
+    const filteredItems = SearchCore.filterItems(items, libraryQuery);
+    libraryCount.textContent = `${filteredItems.length} of ${items.length}`;
+    toursList.replaceChildren();
     const el = (tag, className, text) => {
         const node = document.createElement(tag);
         if (className) node.className = className;
@@ -1052,57 +1216,100 @@ function renderTours(tours) {
         return node;
     };
 
+    if (filteredItems.length === 0) {
+        const message = el(
+            'p',
+            'muted',
+            libraryQuery.trim()
+                ? 'No matching tours.'
+                : 'No saved tours yet. Paste links above to create your first tour!'
+        );
+        toursList.appendChild(message);
+        if (libraryQuery.trim()) {
+            const clearButton = el('button', 'btn secondary small', 'Clear search');
+            clearButton.type = 'button';
+            clearButton.addEventListener('click', clearLibrarySearch);
+            toursList.appendChild(clearButton);
+        }
+        return;
+    }
+
     const placeGroups = new Map();
-    tours.forEach(tour => {
-        if (tour.capture_year == null) return;
+    filteredItems.forEach(tour => {
+        const placeKey = typeof tour.place_key === 'string' && tour.place_key
+            ? tour.place_key
+            : null;
+        if (!placeKey) return;
         const label = typeof tour.place_name === 'string' && tour.place_name.trim()
             ? tour.place_name.trim()
-            : tour.name.replace(/__\d{4}$/, '').replace(/_/g, ' ').trim();
-        const key = label.toLowerCase().replace(/\s+/g, ' ');
-        const group = placeGroups.get(key) || { label, count: 0 };
+            : String(tour.name || tour.key || '').replace(/__\d{4}$/, '').replace(/_/g, ' ').trim();
+        const group = placeGroups.get(placeKey) || { label, count: 0 };
         group.count += 1;
-        placeGroups.set(key, group);
+        placeGroups.set(placeKey, group);
     });
     const placeGroupCards = new Map();
 
-    tours.forEach(t => {
+    filteredItems.forEach(t => {
         const isYearTour = t.capture_year != null;
+        const isOffloaded = Boolean(t.offloaded);
+        const fallbackName = t.name || t.key;
+        const placeKey = typeof t.place_key === 'string' && t.place_key
+            ? t.place_key
+            : null;
         let cardContainer = toursList;
-        if (isYearTour) {
-            const placeLabel = typeof t.place_name === 'string' && t.place_name.trim()
-                ? t.place_name.trim()
-                : t.name.replace(/__\d{4}$/, '').replace(/_/g, ' ').trim();
-            const placeKey = placeLabel.toLowerCase().replace(/\s+/g, ' ');
-            const placeGroup = placeGroups.get(placeKey);
-            if (placeGroup && placeGroup.count > 1) {
-                if (!placeGroupCards.has(placeKey)) {
-                    const group = el('section', 'tour-place-group');
-                    group.appendChild(el('h3', 'tour-place-heading', placeGroup.label));
-                    const cards = el('div', 'tour-place-grid');
-                    group.appendChild(cards);
-                    toursList.appendChild(group);
-                    placeGroupCards.set(placeKey, cards);
-                }
-                cardContainer = placeGroupCards.get(placeKey);
+        const placeGroup = placeKey ? placeGroups.get(placeKey) : null;
+        if (placeGroup && placeGroup.count > 1) {
+            if (!placeGroupCards.has(placeKey)) {
+                const group = el('section', 'tour-place-group');
+                const heading = el(
+                    'button',
+                    'tour-place-heading section-toggle',
+                    `${placeGroup.label} (${placeGroup.count} years)`
+                );
+                heading.type = 'button';
+                const cards = el('div', 'tour-place-grid');
+                group.append(heading, cards);
+                toursList.appendChild(group);
+                UiState.makeCollapsible(
+                    `place:${placeKey}`,
+                    heading,
+                    cards,
+                    false,
+                    Boolean(libraryQuery.trim())
+                );
+                placeGroupCards.set(placeKey, cards);
             }
+            cardContainer = placeGroupCards.get(placeKey);
         }
 
-        const card = el('div', 'tour-item');
+        const card = el('div', `tour-item${isOffloaded ? ' is-offloaded' : ''}`);
         const meta = el('div', 'tour-meta');
-        const verification = tourVerificationResults.get(t.name);
-        meta.appendChild(el('h3', '', isYearTour ? `${t.place_name || t.name} — ${t.capture_year}` : t.name));
-        if ((Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') ||
-            (verification && verification.resumable)) {
+        const verification = isOffloaded ? null : tourVerificationResults.get(t.name);
+        const cardTitle = isYearTour
+            ? `${t.place_name || fallbackName} — ${t.capture_year}`
+            : (isOffloaded ? t.key : t.name);
+        meta.appendChild(el('h3', '', cardTitle));
+        if (isOffloaded) {
+            meta.appendChild(el('span', 'badge-offloaded', 'Offloaded / Not on Disk'));
+        }
+        if (!isOffloaded && (
+            (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') ||
+            (verification && verification.resumable)
+        )) {
             meta.appendChild(el('span', 'tour-state-badge', 'Incomplete'));
         }
 
         const stats = el('div', 'tour-stats');
-        [['Images', t.count], ['Size', `${t.size_mb} MB`]].forEach(([label, value]) => {
+        const imageCount = isOffloaded ? t.image_count : t.count;
+        const sizeMb = isOffloaded
+            ? (Number.isFinite(t.size_bytes) ? `${(t.size_bytes / (1024 * 1024)).toFixed(1)} MB` : 'Unknown')
+            : `${t.size_mb} MB`;
+        [['Images', imageCount == null ? 'Unknown' : imageCount], ['Size', sizeMb]].forEach(([label, value]) => {
             const item = el('span', '', `${label}: `);
             item.appendChild(el('strong', '', String(value)));
             stats.appendChild(item);
         });
-        if (t.end_lat != null && t.end_lon != null) {
+        if (!isOffloaded && t.end_lat != null && t.end_lon != null) {
             const link = el('a', '', 'View End Point on Map ↗');
             link.href = `https://www.google.com/maps/@${Number(t.end_lat)},${Number(t.end_lon)},3a,75y,0h,90t/data=!3m6!1e1!3m4!1s!2e0!7i16384!8i8192`;
             link.target = '_blank';
@@ -1112,6 +1319,13 @@ function renderTours(tours) {
             stats.appendChild(link);
         }
         meta.appendChild(stats);
+        if (isOffloaded) {
+            if (t.backup_note) meta.appendChild(el('p', 'offloaded-detail', `Backup: ${t.backup_note}`));
+            if (t.offloaded_at) meta.appendChild(el('p', 'offloaded-detail', `Offloaded ${t.offloaded_at}`));
+            if (typeof t.fingerprint === 'string' && t.fingerprint) {
+                meta.appendChild(el('p', 'offloaded-detail', `Fingerprint: ${t.fingerprint.slice(0, 8)}`));
+            }
+        }
 
         const actions = el('div', 'tour-actions');
         const button = (label, style, onClick) => {
@@ -1121,16 +1335,10 @@ function renderTours(tours) {
             actions.appendChild(node);
             return node;
         };
-        button('Open Viewer', 'primary', () => openViewer(t.name));
-        const folderButton = button(
-            'Folder',
-            'secondary',
-            () => openTourFolder(t.name, folderButton)
-        );
-        folderButton.title = 'Show this tour folder in the file manager';
-        const verifyButton = button('Verify', 'secondary', () => verifyTour(t.name, verifyButton));
-        verifyButton.disabled = activeJob;
-        if (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') {
+        if (!isOffloaded && (
+            (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') ||
+            (verification && verification.resumable)
+        )) {
             const resumeButton = button(
                 'Resume / Repair',
                 'secondary',
@@ -1138,25 +1346,18 @@ function renderTours(tours) {
             );
             resumeButton.disabled = activeJob;
         }
-        const hasViewCopies = Boolean(t.has_view_copies);
-        const needsViewCopies = Boolean(t.needs_view_copies);
-        const viewCopyButton = button(
-            hasViewCopies ? 'Delete View Copies' : (needsViewCopies ? 'Make View Copies' : '8K Ready'),
-            hasViewCopies ? 'view-copies-active' : 'secondary',
-            () => toggleViewCopies(t.name, viewCopyButton, hasViewCopies)
-        );
-        if (!hasViewCopies && !needsViewCopies) {
-            viewCopyButton.disabled = true;
-            viewCopyButton.title = 'All master images are 8192px wide or smaller.';
+        const moreButton = el('button', 'btn small secondary actions-more', '⋯');
+        moreButton.type = 'button';
+        moreButton.setAttribute('aria-label', `More actions for ${fallbackName}`);
+        actions.appendChild(moreButton);
+        if (isOffloaded) {
+            const viewerButton = button('Open Viewer', 'primary', () => {});
+            viewerButton.disabled = true;
+            viewerButton.title = 'Not on this disk';
+        } else {
+            button('Open Viewer', 'primary', () => openViewer(t.name));
         }
-        if (!isYearTour) button('Extend (+)', 'secondary', () => extendTour(t.name));
-        const trim = button('Trim (-)', 'secondary', () => openTrimModal(t.name, t.count));
-        if (t.count <= 1) {
-            trim.disabled = true;
-            trim.title = 'Tours must keep at least one image';
-        }
-        button('Rename', 'secondary', () => renameTour(t.name));
-        button('Delete', 'danger', () => deleteTour(t.name));
+        attachActionsMenu(moreButton, () => buildMenuItems(t, activeJob, moreButton));
 
         card.append(meta, actions);
         if (verification) {
@@ -1195,6 +1396,179 @@ function renderTours(tours) {
         }
         cardContainer.appendChild(card);
     });
+}
+
+function buildMenuItems(t, currentJobActive, moreButton) {
+    if (t.offloaded) {
+        const notOnDisk = { disabled: true, title: 'Not on this disk' };
+        return [
+            { label: 'Verify', ...notOnDisk },
+            { label: 'Make View Copies', ...notOnDisk },
+            { label: 'Extend (+)', ...notOnDisk },
+            { label: 'Trim (−)', ...notOnDisk },
+            { label: 'Folder', ...notOnDisk },
+            { label: 'Rename', ...notOnDisk },
+            {
+                label: 'Edit backup note…',
+                onSelect: () => editBackupNote(t)
+            },
+            {
+                label: 'Update / Check New Years',
+                onSelect: () => checkNewYears(t)
+            },
+            {
+                label: 'Remove from Catalog',
+                danger: true,
+                separatorBefore: true,
+                onSelect: () => requestRemoval(t)
+            }
+        ];
+    }
+
+    const hasViewCopies = Boolean(t.has_view_copies);
+    const needsViewCopies = Boolean(t.needs_view_copies);
+    const viewCopyReady = !hasViewCopies && !needsViewCopies;
+    const items = [
+        {
+            label: 'Verify',
+            disabled: currentJobActive,
+            onSelect: () => verifyTour(t.name, moreButton)
+        },
+        {
+            label: hasViewCopies ? 'Delete View Copies' : (needsViewCopies ? 'Make View Copies' : '8K Ready'),
+            disabled: viewCopyReady,
+            title: viewCopyReady ? 'All master images are 8192px wide or smaller.' : undefined,
+            onSelect: () => toggleViewCopies(t.name, moreButton, hasViewCopies)
+        }
+    ];
+    if (t.capture_year == null) {
+        items.push({
+            label: 'Extend (+)',
+            onSelect: () => extendTour(t.name)
+        });
+    }
+    items.push(
+        {
+            label: 'Trim (−)',
+            disabled: t.count <= 1,
+            title: t.count <= 1 ? 'Tours must keep at least one image' : undefined,
+            onSelect: () => openTrimModal(t.name, t.count)
+        },
+        {
+            label: 'Folder',
+            onSelect: () => openTourFolder(t.name, moreButton)
+        },
+        {
+            label: 'Rename',
+            onSelect: () => renameTour(t.name)
+        },
+        {
+            label: 'Offload / Remove from Disk (Keep in Catalog)',
+            danger: true,
+            separatorBefore: true,
+            onSelect: () => requestRemoval({ ...t, removalAction: 'offload' })
+        },
+        {
+            label: 'Delete Permanently (Disk + Catalog)',
+            danger: true,
+            onSelect: () => requestRemoval({ ...t, removalAction: 'delete' })
+        }
+    );
+    return items;
+}
+
+async function editBackupNote(t) {
+    const note = prompt('Backup note (up to 1000 characters):', t.backup_note || '');
+    if (note === null) return;
+    if (note.length > 1000) {
+        alert('Backup notes must be 1000 characters or fewer.');
+        return;
+    }
+    try {
+        const response = await fetch('/api/catalog/note', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key: t.key, backup_note: note })
+        });
+        const data = await readJsonResponse(response);
+        if (!response.ok || !data.ok) {
+            throw new Error(data.error || `Could not update backup note (HTTP ${response.status}).`);
+        }
+        await loadTours();
+    } catch (error) {
+        alert(error.message || 'Could not update backup note.');
+    }
+}
+
+function checkNewYears(t) {
+    alert(`Update / Check New Years for "${t.name}" will be available in a later update.`);
+}
+
+async function requestRemoval(t) {
+    const isOffloaded = Boolean(t.offloaded);
+    const action = isOffloaded ? 'catalog' : t.removalAction;
+    const name = t.name || t.key;
+    let confirmation;
+
+    if (action === 'offload') {
+        confirmation = await askTypedConfirm({
+            title: `Offload "${name}" from this computer?`,
+            lines: [
+                `This deletes the folder (${t.count} images, ${t.size_mb} MB) from this disk. A record stays in the catalog.`,
+                'Only continue if you already copied this folder to your cloud or another disk. StreetView Studio cannot bring it back.'
+            ],
+            phrase: 'DELETE TOUR',
+            withNote: 'Where is your backup? (optional)',
+            confirmLabel: 'Offload (remove from disk)'
+        });
+    } else if (action === 'delete') {
+        confirmation = await askTypedConfirm({
+            title: `Delete "${name}" permanently?`,
+            lines: ['The folder and its catalog record will be erased. This cannot be undone.'],
+            phrase: 'DELETE TOUR',
+            confirmLabel: 'Delete permanently'
+        });
+    } else {
+        confirmation = await askTypedConfirm({
+            title: `Remove "${name}" from the catalog?`,
+            lines: ['Nothing is deleted from disk (this tour is not on this disk). The catalog will forget it.'],
+            phrase: 'DELETE TOUR',
+            confirmLabel: 'Remove from catalog'
+        });
+    }
+    if (!confirmation.confirmed) return;
+
+    const endpoint = isOffloaded ? '/api/catalog/remove' : '/api/tour/remove';
+    const payload = isOffloaded
+        ? { key: t.key, confirm: 'DELETE TOUR' }
+        : {
+            name,
+            action,
+            confirm: 'DELETE TOUR',
+            backup_note: confirmation.note
+        };
+    try {
+        const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await readJsonResponse(response);
+        if (!response.ok || !data.ok) {
+            if (response.status === 409 && data.code === 'catalog_damaged') {
+                alert('The catalog file is damaged; use Repair in the catalog panel first');
+            } else {
+                alert(data.error || `Removal failed (HTTP ${response.status}).`);
+            }
+            return;
+        }
+        if (data.stage === 'partial') {
+            alert(`Removal is staged, but some files remain in ${data.leftover || 'a hidden folder'}. They will be cleaned at the next start.`);
+        }
+        await loadTours();
+    } catch (error) {
+        alert(error.message || 'Removal failed.');
+    }
 }
 
 async function verifyTour(tourName, button) {
@@ -1361,20 +1735,6 @@ async function renameTour(oldName) {
     else loadTours();
 }
 
-async function deleteTour(name) {
-    const confirm = prompt('Type DELETE TOUR to permanently delete "' + name + '" from disk and catalog:');
-    if (!confirm) return;
-
-    const res = await fetch('/api/tour/remove', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, action: "delete", confirm })
-    });
-    const data = await res.json();
-    if (!data.ok) alert(data.error || "Delete failed.");
-    else loadTours();
-}
-
 function openTrimModal(name, count) {
     if (count <= 1) {
         alert("Cannot trim an image. Tours must keep at least one image.");
@@ -1422,6 +1782,12 @@ async function loadSettings() {
         const res = await fetch('/api/config');
         const data = await res.json();
         if (!data.ok) return;
+        if (data.capabilities && typeof data.capabilities === 'object') {
+            const readOnly = data.capabilities.read_only === true;
+            document.body.classList.toggle('read-only', readOnly);
+            catalogImportButton.hidden = readOnly;
+            catalogRepairButton.hidden = readOnly;
+        }
         applySettingsToModal(data.config);
         bgSlideIntervalMs = data.config.bg_slide_interval_ms;
     } catch (err) {}

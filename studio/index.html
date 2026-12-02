@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>StreetView Studio v4.0.0 — by Md Sayeem Sheikh</title>
     <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="v41_ui.css">
 </head>
 <body>
     <!-- ডাইনামিক ব্যাকগ্রাউন্ড স্লাইডশো লেয়ার -->
@@ -130,11 +131,32 @@
         <!-- সেভ করা ট্যুর লিস্ট -->
         <section class="card">
             <div class="section-header">
-                <h2>Saved Road Tours</h2>
+                <h2><button type="button" id="saved-tours-toggle" class="section-toggle">Saved Road Tours</button></h2>
                 <button id="btn-refresh" class="btn small">Refresh List</button>
             </div>
-            <div id="tours-list" class="tours-grid">
-                <p class="muted">Loading saved tours...</p>
+            <div class="library-toolbar">
+                <input id="library-search" class="library-search" type="search" placeholder="Search place, year or note…" aria-label="Search saved tours" autocomplete="off">
+                <span id="library-count" class="library-count" aria-live="polite"></span>
+            </div>
+            <div id="saved-tours-body">
+                <div id="tours-list" class="tours-grid">
+                    <p class="muted">Loading saved tours...</p>
+                </div>
+                <section id="catalog-tools" class="catalog-tools" aria-label="Catalog tools">
+                    <div class="catalog-tools-row">
+                        <p id="catalog-status" class="catalog-status">Catalog: 0 tours, 0 offloaded</p>
+                        <div class="catalog-actions">
+                            <a class="btn secondary small" href="/api/catalog/export" download>Export catalog</a>
+                            <button id="catalog-import-button" class="btn secondary small" type="button">Import catalog…</button>
+                            <input id="catalog-import-file" type="file" accept=".json,application/json" hidden>
+                        </div>
+                    </div>
+                    <p id="catalog-import-result" class="catalog-import-result muted" role="status" aria-live="polite"></p>
+                    <div id="catalog-damaged-warning" class="catalog-warning hidden" role="alert">
+                        <span>catalog.json is damaged. It was left untouched.</span>
+                        <button id="catalog-repair-button" class="btn danger small" type="button">Repair catalog (move damaged file aside)</button>
+                    </div>
+                </section>
             </div>
         </section>
 
@@ -238,6 +260,10 @@
         </div>
     </div>
 
+    <script src="search_core.js"></script>
+    <script src="ui_state.js"></script>
+    <script src="actions_menu.js"></script>
+    <script src="typed_confirm.js"></script>
     <script src="studio.js"></script>
 </body>
 </html>
