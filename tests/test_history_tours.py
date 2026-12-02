@@ -50,6 +50,7 @@ class HistoricalTours(unittest.TestCase):
                     }
                     if source == "tour_data":
                         entry["capture_year"] = 2022
+                        entry["route_index"] = 0
                     with open(os.path.join(folder, "tour_data.json"), "w", encoding="utf-8") as file:
                         json.dump([entry], file)
                     if source == "tour_info":
@@ -179,6 +180,81 @@ class HistoricalTours(unittest.TestCase):
         self.assertEqual(tours["Planned__2023"]["end_lon"], 90.1)
         self.assertIn("Corrupt", tours)
         self.assertEqual(tours["Corrupt"]["count"], 0)
+
+    def test_tours_marks_noncomplete_states_and_short_plans_incomplete(self):
+        test_tours = {
+            "Downloading__2022": {
+                "capture_year": 2022,
+                "state": "downloading",
+                "plan": [{"status": "pending"}],
+            },
+            "Interrupted__2023": {
+                "capture_year": 2023,
+                "state": "interrupted",
+                "plan": [{"status": "pending"}],
+            },
+            "Failed__2024": {
+                "capture_year": 2024,
+                "state": "failed",
+                "plan": [{"status": "pending"}],
+            },
+            "Incomplete__2025": {
+                "capture_year": 2025,
+                "state": "incomplete",
+                "plan": [{"status": "pending"}],
+            },
+            "Unstated__2026": {
+                "capture_year": 2026,
+                "plan": [{"status": "pending"}],
+            },
+            "CompleteButShort__2027": {
+                "capture_year": 2027,
+                "state": "complete",
+                "plan": [{"status": "done"}, {"status": "trimmed"}],
+            },
+            "Complete__2028": {
+                "capture_year": 2028,
+                "state": "complete",
+                "plan": [{"status": "done"}],
+            },
+            "CurrentCompleteButShort": {
+                "capture_year": None,
+                "state": "complete",
+                "planned_count": 2,
+                "items": [
+                    {"pano_id": "current-1", "status": "done"},
+                    {"pano_id": "current-2", "status": "pending"},
+                ],
+            },
+        }
+        for name, info in test_tours.items():
+            folder = os.path.join(self.tours_dir, name)
+            os.makedirs(folder)
+            with open(os.path.join(folder, "tour_info.json"), "w", encoding="utf-8") as file:
+                json.dump(info, file)
+            with open(os.path.join(folder, "tour_data.json"), "w", encoding="utf-8") as file:
+                json.dump(
+                    [{"id": "pano", "file": "pano.jpg"}] if name == "Complete__2028" else [],
+                    file,
+                )
+
+        responses = []
+        handler = types.SimpleNamespace(
+            path="/api/tours",
+            request_allowed=lambda: True,
+            send_json=lambda data, code=200: responses.append((data, code)),
+        )
+        with patch.object(server, "TOURS_DIR", self.tours_dir):
+            server.StudioHandler.do_GET(handler)
+
+        tours = {tour["name"]: tour for tour in responses[0][0]["tours"]}
+        for name in test_tours:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    tours[name]["incomplete"],
+                    name != "Complete__2028",
+                )
+        self.assertTrue(tours["CurrentCompleteButShort"]["incomplete"])
 
     def test_tour_siblings_match_place_name_or_yearless_folder_base(self):
         folders = {

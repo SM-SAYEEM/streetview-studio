@@ -2,7 +2,10 @@ import io
 import json
 import os
 import tempfile
+import threading
+import time
 import types
+import urllib.request
 import unittest
 from unittest.mock import patch
 
@@ -261,7 +264,7 @@ class HistoricalDownload(unittest.TestCase):
         info_path = os.path.join(folder, "tour_info.json")
         with open(info_path, encoding="utf-8") as file:
             info = json.load(file)
-        info["state"] = "cancelled"
+        info["state"] = "complete"
         info["plan"][0]["status"] = "done"
         with open(info_path, "w", encoding="utf-8") as file:
             json.dump(info, file)
@@ -357,6 +360,7 @@ class HistoricalDownload(unittest.TestCase):
         self.assertEqual(info["plan"][0]["status"], "failed")
         self.assertEqual(self.status["counts"]["failed"], 1)
         self.assertEqual(self.status["counts"]["unavailable"], 0)
+
 
     def test_resume_replaces_a_corrupt_done_image(self):
         folders = self.run_worker([2022], lookup={"pano-2022": None})
@@ -525,6 +529,153 @@ class HistoricalDownload(unittest.TestCase):
 
         self.assertEqual(responses[0][1], 404)
         start_job.assert_not_called()
+
+
+class CurrentImageryResumeIntegration(unittest.TestCase):
+    def test_cancelled_current_download_can_extend_and_resume_over_http(self):
+        tours_dir = tempfile.mkdtemp()
+        panos = [
+            make_panorama(f"current-{index}", 2024)
+            for index in range(1, 4)
+        ]
+        by_id = {pano.id: pano for pano in panos}
+        first_image_started = threading.Event()
+        release_first_image = threading.Event()
+
+        class Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        def fake_download(pano, path, zoom, quality):
+            Image.new("RGB", (16, 8), "blue").save(path, "JPEG")
+            if pano.id == "current-1":
+                first_image_started.set()
+                if not release_first_image.wait(10):
+                    raise TimeoutError("test did not release the first image download")
+            return "done"
+
+        def fake_trace(*_args, report, **_kwargs):
+            report.update(stop="reached", end_pano_found=True)
+            return panos
+
+        def request_json(base_url, path, payload=None):
+            body = None if payload is None else json.dumps(payload).encode("utf-8")
+            request = urllib.request.Request(
+                base_url + path,
+                data=body,
+                headers={"Content-Type": "application/json"} if body is not None else {},
+                method="GET" if body is None else "POST",
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.loads(response.read().decode("utf-8"))
+
+        http_server = server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), server.StudioHandler
+        )
+        server_thread = threading.Thread(target=http_server.serve_forever, daemon=True)
+        server_thread.start()
+        base_url = f"http://127.0.0.1:{http_server.server_address[1]}"
+
+        def wait_until_idle():
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                with server.jobs.JOB_LOCK:
+                    if not server.jobs.job_status["active"]:
+                        return
+                time.sleep(0.01)
+            self.fail("background job did not finish")
+
+        try:
+            with patch.object(server, "TOURS_DIR", tours_dir), \
+                    patch.object(server, "TimeoutSession", Session), \
+                    patch.object(
+                        server, "trace_road_panos", side_effect=fake_trace
+                    ), \
+                    patch.object(
+                        server.streetview, "find_panorama_by_id",
+                        side_effect=lambda pano_id, download_depth, session: by_id[pano_id],
+                    ), \
+                    patch.object(
+                        server, "download_one", side_effect=fake_download
+                    ) as download_mock, \
+                    patch.object(server, "make_view_copy", return_value=False), \
+                    patch.dict(server.CONFIG, {"default_zoom_level": 0}):
+                self.assertEqual(
+                    request_json(base_url, "/api/download", {
+                        "name": "Current_Route",
+                        "start_link": "https://maps.google.com/@23,90",
+                        "end_link": "https://maps.google.com/@23.1,90.1",
+                        "limit": 3,
+                    }),
+                    {"ok": True},
+                )
+                self.assertTrue(first_image_started.wait(5))
+                self.assertEqual(
+                    request_json(base_url, "/api/cancel", {}),
+                    {
+                        "ok": True,
+                        "message": "Cancellation requested.",
+                    },
+                )
+                release_first_image.set()
+                wait_until_idle()
+
+                self.assertIn("Current_Route", os.listdir(tours_dir), str(server.jobs.job_status))
+                tours_response = request_json(base_url, "/api/tours")
+                tour = next(
+                    item for item in tours_response["tours"]
+                    if item["name"] == "Current_Route"
+                )
+                self.assertTrue(tour["incomplete"])
+                self.assertIsNone(tour["capture_year"])
+                self.assertEqual(tour["count"], 1)
+
+                with patch.object(server.jobs, "start_job", return_value=True):
+                    self.assertEqual(
+                        request_json(base_url, "/api/extend", {
+                            "name": "Current_Route",
+                            "extra": 1,
+                        }),
+                        {"ok": True},
+                    )
+
+                self.assertEqual(
+                    request_json(base_url, "/api/history/resume", {
+                        "name": "Current_Route",
+                    }),
+                    {"ok": True},
+                )
+                wait_until_idle()
+
+                folder = os.path.join(tours_dir, "Current_Route")
+                with open(os.path.join(folder, "tour_info.json"), encoding="utf-8") as file:
+                    tour_info = json.load(file)
+                with open(os.path.join(folder, "tour_data.json"), encoding="utf-8") as file:
+                    tour_data = json.load(file)
+                self.assertIsNone(tour_info["capture_year"])
+                self.assertEqual(tour_info["state"], "complete")
+                self.assertEqual(tour_info["planned_count"], 3)
+                self.assertEqual(
+                    [item["status"] for item in tour_info["items"]],
+                    ["done", "done", "done"],
+                )
+                self.assertEqual(len(tour_data), 3)
+                self.assertTrue(all("capture_year" not in entry for entry in tour_data))
+                self.assertEqual(
+                    [entry["route_index"] for entry in tour_data], [0, 1, 2]
+                )
+                self.assertEqual(
+                    [call.args[0].id for call in download_mock.call_args_list],
+                    ["current-1", "current-2", "current-3"],
+                )
+        finally:
+            release_first_image.set()
+            http_server.shutdown()
+            http_server.server_close()
+            server_thread.join(timeout=5)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 import webbrowser
+from types import SimpleNamespace
 from email import policy
 from email.parser import BytesParser
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -309,8 +310,28 @@ def tour_capture_year(tour_name, tour_info, tour_data=None):
         if isinstance(entry, dict)
         and isinstance(entry.get("capture_year"), int)
         and not isinstance(entry.get("capture_year"), bool)
+        and isinstance(entry.get("route_index"), int)
+        and not isinstance(entry.get("route_index"), bool)
+        and entry["route_index"] >= 0
     }
     return next(iter(years)) if len(years) == 1 else None
+
+
+def history_plan_is_incomplete(plan, saved_count):
+    if not isinstance(plan, list):
+        return False
+    planned_count = sum(
+        1 for item in plan
+        if not isinstance(item, dict) or item.get("status") != "trimmed"
+    )
+    return saved_count < planned_count
+
+
+def tour_info_plan_is_incomplete(tour_info, saved_count):
+    plan = tour_info.get("plan")
+    if not isinstance(plan, list):
+        plan = tour_info.get("items")
+    return history_plan_is_incomplete(plan, saved_count)
 
 
 def _route_points(points):
@@ -878,16 +899,26 @@ def verify_tour_worker(status, cancel, tour_name, tour_path):
         message = f"Verified: All {image_count} images and metadata are healthy."
     update_job_status(status, result=result, message=message)
 
-def is_year_tour(tour_info, tour_data):
-    return tour_info.get("capture_year") is not None or any(
-        isinstance(entry, dict) and entry.get("capture_year") is not None
-        for entry in tour_data
+def is_year_tour(tour_info, tour_data, tour_name=None):
+    return (
+        tour_info.get("capture_year") is not None
+        or (
+            isinstance(tour_name, str)
+            and re.search(r"__\d{4}$", tour_name) is not None
+        )
+        or isinstance(tour_info.get("plan"), list)
+        or any(
+            isinstance(entry, dict)
+            and entry.get("capture_year") is not None
+            and isinstance(entry.get("route_index"), int)
+            and not isinstance(entry.get("route_index"), bool)
+            and entry["route_index"] >= 0
+            for entry in tour_data
+        )
     )
 
 def is_year_tour_folder(tour_path):
     tour_info = load_tour_info(tour_path)
-    if tour_info.get("capture_year") is not None:
-        return True
     json_file = os.path.join(tour_path, "tour_data.json")
     if os.path.isfile(json_file):
         with open(json_file, "r", encoding="utf-8") as data_file:
@@ -896,7 +927,7 @@ def is_year_tour_folder(tour_path):
             raise ValueError("Tour data must be a JSON list.")
     else:
         tour_data = []
-    return is_year_tour(tour_info, tour_data)
+    return is_year_tour(tour_info, tour_data, os.path.basename(tour_path))
 
 def trace_road_panos(start_lat, start_lon, end_lat=None, end_lon=None, initial_bearing=None,
                      max_limit=150, skip_ids=None, report=None, session=None, cancel=None):
@@ -1380,7 +1411,7 @@ def history_download_worker(status, cancel, scan_result, place_name, selected_ye
             plan = info.get("plan")
             if not isinstance(plan, list):
                 raise ValueError(f"Cannot resume {os.path.basename(folder)}: its plan is missing.")
-            if info.get("capture_year") != year or info.get("state") == "complete":
+            if info.get("capture_year") != year:
                 raise ValueError(f"Cannot resume {os.path.basename(folder)}.")
             plan = copy.deepcopy(plan)
             validate_resumable_history_plan(plan, year, len(scan_result["route"]))
@@ -1462,6 +1493,9 @@ def history_download_worker(status, cancel, scan_result, place_name, selected_ye
                 validate_resumable_history_data(tour_data, plan, year)
             else:
                 tour_data = []
+            if (year_info.get("state") == "complete"
+                    and not history_plan_is_incomplete(plan, len(tour_data))):
+                raise ValueError(f"Cannot resume {os.path.basename(folder)}.")
             year_info["state"] = "downloading"
             year_info["plan"] = plan
             version_info.stamp_info(year_info)
@@ -1649,8 +1683,6 @@ def load_history_resume_context(tour_name, tour_path):
     year = info.get("capture_year")
     if not isinstance(year, int) or isinstance(year, bool):
         raise ValueError("This tour does not have a valid historical capture year.")
-    if info.get("state") == "complete":
-        raise ValueError("This historical tour is already complete.")
 
     route = info.get("route")
     if not isinstance(route, list) or not route:
@@ -1682,6 +1714,9 @@ def load_history_resume_context(tour_name, tour_path):
     else:
         tour_data = []
     validate_resumable_history_data(tour_data, plan, year)
+    if (info.get("state") == "complete"
+            and not history_plan_is_incomplete(plan, len(tour_data))):
+        raise ValueError("This historical tour is already complete.")
 
     estimate_mb = info.get("est_mb", 0)
     if (not isinstance(estimate_mb, (int, float)) or isinstance(estimate_mb, bool)
@@ -1713,7 +1748,148 @@ def load_history_resume_context(tour_name, tour_path):
     return info, scan_result, place_name, year_data, start_link, end_link, note
 
 
+def load_current_resume_context(tour_name, tour_path):
+    info = load_tour_info(tour_path)
+    if "capture_year" not in info or info.get("capture_year") is not None:
+        raise ValueError("This is not a current-imagery tour plan.")
+
+    route = info.get("route")
+    items = info.get("items")
+    planned_count = info.get("planned_count")
+    if (not isinstance(route, list) or not route
+            or not isinstance(items, list) or not items
+            or not isinstance(planned_count, int) or isinstance(planned_count, bool)
+            or planned_count != sum(
+                1 for item in items
+                if isinstance(item, dict) and item.get("status") != "trimmed"
+            )):
+        raise ValueError("The saved current-imagery plan is missing or invalid.")
+
+    route_ids = {}
+    for index, point in enumerate(route):
+        if not isinstance(point, dict):
+            raise ValueError("The saved current-imagery route is invalid.")
+        lat, lon = point.get("lat"), point.get("lon")
+        route_index = point.get("route_index")
+        pano_id = point.get("pano_id")
+        if (not isinstance(lat, (int, float)) or isinstance(lat, bool)
+                or not isinstance(lon, (int, float)) or isinstance(lon, bool)
+                or not valid_point(lat, lon)
+                or not isinstance(route_index, int) or isinstance(route_index, bool)
+                or route_index != index
+                or not isinstance(pano_id, str) or not pano_id):
+            raise ValueError("The saved current-imagery route is invalid.")
+        route_ids[route_index] = pano_id
+
+    seen_indices = set()
+    seen_ids = set()
+    seen_files = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("The saved current-imagery plan is invalid.")
+        route_index = item.get("route_index")
+        pano_id = item.get("pano_id")
+        filename = item.get("file")
+        estimated_bytes = item.get("estimated_bytes")
+        try:
+            estimated_bytes_value = float(estimated_bytes)
+        except (OverflowError, TypeError, ValueError):
+            estimated_bytes_value = math.nan
+        if (not isinstance(route_index, int) or isinstance(route_index, bool)
+                or route_index not in route_ids
+                or route_ids[route_index] != pano_id
+                or not isinstance(pano_id, str) or not pano_id
+                or not isinstance(filename, str) or not filename
+                or os.path.basename(filename) != filename
+                or os.path.splitext(filename)[1].lower() != ".jpg"
+                or not isinstance(estimated_bytes, (int, float))
+                or isinstance(estimated_bytes, bool)
+                or not math.isfinite(estimated_bytes_value)
+                or estimated_bytes_value < 0):
+            raise ValueError("The saved current-imagery plan is invalid.")
+        if (route_index in seen_indices or pano_id in seen_ids
+                or filename in seen_files):
+            raise ValueError("The saved current-imagery plan contains duplicate items.")
+        seen_indices.add(route_index)
+        seen_ids.add(pano_id)
+        seen_files.add(filename)
+
+    data_path = os.path.join(tour_path, "tour_data.json")
+    if os.path.isfile(data_path):
+        with open(data_path, "r", encoding="utf-8") as data_file:
+            tour_data = json.load(data_file)
+        if not isinstance(tour_data, list):
+            raise ValueError("Existing tour data is not a list.")
+    else:
+        tour_data = []
+
+    saved_by_id = {
+        entry.get("id"): entry
+        for entry in tour_data
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+    }
+    for item in items:
+        saved = saved_by_id.get(item["pano_id"])
+        is_saved = (
+            isinstance(saved, dict)
+            and saved.get("file") == item["file"]
+            and os.path.isfile(os.path.join(tour_path, item["file"]))
+        )
+        if is_saved:
+            width, height = saved.get("width"), saved.get("height")
+            if (isinstance(width, int) and not isinstance(width, bool)
+                    and isinstance(height, int) and not isinstance(height, bool)
+                    and is_good_image(
+                        os.path.join(tour_path, item["file"]), (width, height)
+                    ) is False):
+                is_saved = False
+        item["status"] = "done" if is_saved else "pending"
+        item.pop("error", None)
+
+    saved_item_count = sum(
+        1 for item in items if item.get("status") in ("done", "skipped")
+    )
+    if (info.get("state") == "complete"
+            and not history_plan_is_incomplete(items, saved_item_count)):
+        raise ValueError("This current-imagery tour is already complete.")
+
+    place_name = info.get("place_name", tour_name)
+    if not isinstance(place_name, str) or not place_name:
+        info["place_name"] = tour_name
+    return info, tour_data
+
+
+def current_resume_worker(status, cancel, tour_name, tour_path):
+    info, tour_data = load_current_resume_context(tour_name, tour_path)
+    info["state"] = "downloading"
+    version_info.stamp_info(info)
+    write_json_atomic(os.path.join(tour_path, "tour_info.json"), info)
+    pending_items = [
+        item for item in info["items"]
+        if item.get("status") != "done" and item.get("status") != "skipped"
+    ]
+    panos = [
+        SimpleNamespace(id=item["pano_id"], image_sizes=[])
+        for item in pending_items
+    ]
+    try:
+        background_download_worker(
+            status, cancel, tour_name, tour_path, panos,
+            existing_data=tour_data, current_plan_info=info
+        )
+    except Exception:
+        info["state"] = "incomplete"
+        version_info.stamp_info(info)
+        write_json_atomic(os.path.join(tour_path, "tour_info.json"), info)
+        raise
+    catalog_refresh(tour_name)
+
+
 def history_resume_worker(status, cancel, tour_name, tour_path):
+    info = load_tour_info(tour_path)
+    if info.get("capture_year") is None and isinstance(info.get("items"), list):
+        current_resume_worker(status, cancel, tour_name, tour_path)
+        return
     _, scan_result, place_name, year_data, start_link, end_link, note = (
         load_history_resume_context(tour_name, tour_path)
     )
@@ -1725,14 +1901,100 @@ def history_resume_worker(status, cancel, tour_name, tour_path):
     catalog_refresh(tour_name)
 
 
-def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
-                               existing_data=None, prepend=False):
-    if cancel.is_set():
-        return
-    estimated_bytes = sum(
-        estimate_panorama_bytes(pano, CONFIG["default_zoom_level"])
-        for pano in pano_list
+def download_worker(status, cancel, tour_name, tour_path, pano_list,
+                    start_link, end_link, start_point, end_point):
+    items = []
+    route = []
+    for route_index, pano in enumerate(pano_list):
+        estimated_bytes = math.ceil(
+            estimate_panorama_bytes(pano, CONFIG["default_zoom_level"])
+        )
+        filename = f"pano_{route_index + 1:03d}.jpg"
+        route.append({
+            "route_index": route_index,
+            "pano_id": pano.id,
+            "lat": pano.lat,
+            "lon": pano.lon,
+        })
+        items.append({
+            "route_index": route_index,
+            "pano_id": pano.id,
+            "file": filename,
+            "estimated_bytes": estimated_bytes,
+            "status": "pending",
+        })
+
+    tour_info = {
+        "capture_year": None,
+        "place_name": tour_name,
+        "state": "downloading",
+        "start": {
+            "lat": start_point[0], "lon": start_point[1], "link": start_link
+        },
+        "end": {
+            "lat": end_point[0], "lon": end_point[1], "link": end_link
+        },
+        "route": route,
+        "planned_count": len(items),
+        "items": items,
+    }
+    version_info.stamp_info(tour_info)
+    background_download_worker(
+        status, cancel, tour_name, tour_path, pano_list,
+        current_plan_info=tour_info
     )
+
+
+def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
+                               existing_data=None, prepend=False,
+                               current_plan_info=None):
+    if cancel.is_set():
+        if current_plan_info is not None:
+            current_plan_info["state"] = "incomplete"
+            os.makedirs(
+                tour_path,
+                exist_ok=(current_plan_info is None or existing_data is not None),
+            )
+            version_info.stamp_info(current_plan_info)
+            write_json_atomic(
+                os.path.join(tour_path, "tour_info.json"), current_plan_info
+            )
+        return
+
+    tour_data = list(existing_data) if existing_data is not None else []
+    tour_info = current_plan_info or load_tour_info(tour_path)
+    year_tour = is_year_tour(tour_info, tour_data, os.path.basename(tour_path))
+    if year_tour:
+        plan_items = tour_info.get("plan", [])
+        planned_items = {
+            item["id"]: item
+            for item in plan_items
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        }
+    elif current_plan_info is not None:
+        planned_items = {
+            item["pano_id"]: item
+            for item in current_plan_info.get("items", [])
+            if isinstance(item, dict) and isinstance(item.get("pano_id"), str)
+        }
+    else:
+        planned_items = {}
+
+    estimated_bytes = 0
+    for pano in pano_list:
+        planned_item = planned_items.get(pano.id)
+        saved_estimate = (
+            planned_item.get("estimated_bytes")
+            if isinstance(planned_item, dict) else None
+        )
+        if (isinstance(saved_estimate, (int, float))
+                and not isinstance(saved_estimate, bool)
+                and math.isfinite(saved_estimate) and saved_estimate >= 0):
+            estimated_bytes += saved_estimate
+        else:
+            estimated_bytes += estimate_panorama_bytes(
+                pano, CONFIG["default_zoom_level"]
+            )
     required_bytes = math.ceil(estimated_bytes * DISK_SPACE_SAFETY_FACTOR)
     free_bytes = shutil.disk_usage(TOURS_DIR).free
     if free_bytes < required_bytes:
@@ -1743,16 +2005,16 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
             f"{required_mb:.1f} MB required (including 10% safety margin)."
         )
 
-    os.makedirs(tour_path, exist_ok=True)
-    tour_data = list(existing_data) if existing_data is not None else []
-    tour_info = load_tour_info(tour_path)
-    year_tour = is_year_tour(tour_info, tour_data)
-    planned_items = {
-        item["id"]: item
-        for item in tour_info.get("plan", [])
-        if isinstance(item, dict)
-        and isinstance(item.get("id"), str)
-    }
+    os.makedirs(
+        tour_path,
+        exist_ok=(current_plan_info is None or existing_data is not None),
+    )
+    if current_plan_info is not None and existing_data is None:
+        version_info.stamp_info(current_plan_info)
+        write_json_atomic(
+            os.path.join(tour_path, "tour_info.json"), current_plan_info
+        )
+
     start_idx = len(tour_data)
     downloaded_data = []
     size_samples = []
@@ -1761,117 +2023,200 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
         message=f"Estimated image data: {estimated_bytes / MEBIBYTE:.1f} MB; disk space is available."
     )
 
-    for i, detail in enumerate(pano_list):
-        if cancel.is_set():
-            break
-        if detail is None:
-            increment_job_count(status, "unavailable", i + 1)
-            continue
+    try:
+        for i, candidate in enumerate(pano_list):
+            if cancel.is_set():
+                break
 
-        planned_item = planned_items.get(detail.id) if year_tour else None
-        if planned_item:
-            filename = planned_item.get("file")
-            if (not isinstance(filename, str) or os.path.basename(filename) != filename
-                    or os.path.splitext(filename)[1].lower() != ".jpg"):
-                raise ValueError(f"Year-tour plan has an invalid image filename for {detail.id}.")
-        else:
-            idx_num = start_idx + i + 1
-            used = {entry["file"] for entry in tour_data + downloaded_data}
-            while f"pano_{idx_num:03d}.jpg" in used or os.path.exists(os.path.join(tour_path, f"pano_{idx_num:03d}.jpg")):
-                idx_num += 1
-            filename = f"pano_{idx_num:03d}.jpg"
-        filepath = os.path.join(tour_path, filename)
-
-        update_job_status(status, message=f"Downloading {filename} ({i+1}/{len(pano_list)})...")
-        try:
-            with TimeoutSession() as session:
-                try:
-                    detail = streetview.find_panorama_by_id(
-                        detail.id, download_depth=True, session=session
+            planned_item = planned_items.get(candidate.id)
+            if planned_item:
+                filename = planned_item.get("file")
+                if (not isinstance(filename, str)
+                        or os.path.basename(filename) != filename
+                        or os.path.splitext(filename)[1].lower() != ".jpg"):
+                    raise ValueError(
+                        f"Tour plan has an invalid image filename for {candidate.id}."
                     )
-                except Exception:
-                    detail = streetview.find_panorama_by_id(
-                        detail.id, download_depth=False, session=session
+                if current_plan_info is not None:
+                    planned_item["status"] = "downloading"
+                    planned_item.pop("error", None)
+                    current_plan_info["state"] = "downloading"
+                    version_info.stamp_info(current_plan_info)
+                    write_json_atomic(
+                        os.path.join(tour_path, "tour_info.json"), current_plan_info
                     )
-            if detail is None:
-                increment_job_count(status, "unavailable", i + 1)
-                continue
+            else:
+                idx_num = start_idx + i + 1
+                used = {
+                    entry["file"] for entry in tour_data + downloaded_data
+                    if isinstance(entry, dict) and isinstance(entry.get("file"), str)
+                }
+                while (f"pano_{idx_num:03d}.jpg" in used
+                       or os.path.exists(os.path.join(tour_path, f"pano_{idx_num:03d}.jpg"))):
+                    idx_num += 1
+                filename = f"pano_{idx_num:03d}.jpg"
+            filepath = os.path.join(tour_path, filename)
 
-            zoom_level = configured_panorama_zoom(detail)
-            download_result = download_one(
-                detail, filepath, zoom_level, quality=95
-            )
-        except Exception:
-            increment_job_count(status, "failed", i + 1)
-            if year_tour:
-                continue
-            raise
-
-        view_filename = os.path.splitext(filename)[0] + ".jpg"
-        view_path = os.path.join(tour_path, "view", view_filename)
-        view_copy_created = make_view_copy(filepath, view_path)
-
-        image_size_bytes = os.path.getsize(filepath)
-        if len(size_samples) < 2:
-            size_samples.append(image_size_bytes)
-        if size_samples:
-            average_image_bytes = sum(size_samples) / len(size_samples)
-            remaining_images = len(pano_list) - i - 1
-            remaining_bytes = average_image_bytes * remaining_images
             update_job_status(
-                status,
-                current=i + 1,
-                message=(
-                    f"Saved {filename}; average image size: "
-                    f"{average_image_bytes / MEBIBYTE:.1f} MB; estimated remaining: "
-                    f"{remaining_bytes / MEBIBYTE:.1f} MB."
-                )
+                status, message=f"Downloading {filename} ({i + 1}/{len(pano_list)})..."
             )
+            try:
+                with TimeoutSession() as session:
+                    try:
+                        detail = streetview.find_panorama_by_id(
+                            candidate.id, download_depth=True, session=session
+                        )
+                    except Exception:
+                        detail = streetview.find_panorama_by_id(
+                            candidate.id, download_depth=False, session=session
+                        )
+                if detail is None:
+                    if current_plan_info is not None and planned_item:
+                        planned_item["status"] = "unavailable"
+                        planned_item["error"] = "Panorama is unavailable."
+                        version_info.stamp_info(current_plan_info)
+                        write_json_atomic(
+                            os.path.join(tour_path, "tour_info.json"), current_plan_info
+                        )
+                    increment_job_count(status, "unavailable", i + 1)
+                    continue
+                zoom_level = configured_panorama_zoom(detail)
+                download_result = download_one(
+                    detail, filepath, zoom_level, quality=95
+                )
+            except Exception as error:
+                if current_plan_info is not None and planned_item:
+                    planned_item["status"] = "failed"
+                    planned_item["error"] = str(error)
+                    version_info.stamp_info(current_plan_info)
+                    write_json_atomic(
+                        os.path.join(tour_path, "tour_info.json"), current_plan_info
+                    )
+                increment_job_count(status, "failed", i + 1)
+                if year_tour:
+                    continue
+                raise
 
-        if detail.depth is not None:
-            depth_dir = os.path.join(tour_path, "depth")
-            os.makedirs(depth_dir, exist_ok=True)
-            depth_filename = os.path.splitext(filename)[0] + ".npz"
-            save_depth(detail.depth, os.path.join(depth_dir, depth_filename))
+            try:
+                view_filename = os.path.splitext(filename)[0] + ".jpg"
+                view_path = os.path.join(tour_path, "view", view_filename)
+                view_copy_created = make_view_copy(filepath, view_path)
 
-        record = pano_record(detail, zoom_level)
-        metadata_dir = os.path.join(tour_path, "meta")
-        os.makedirs(metadata_dir, exist_ok=True)
-        metadata_filename = os.path.splitext(filename)[0] + ".json"
-        write_json_atomic(os.path.join(metadata_dir, metadata_filename), record)
+                image_size_bytes = os.path.getsize(filepath)
+                if len(size_samples) < 2:
+                    size_samples.append(image_size_bytes)
+                if size_samples:
+                    average_image_bytes = sum(size_samples) / len(size_samples)
+                    remaining_images = len(pano_list) - i - 1
+                    remaining_bytes = average_image_bytes * remaining_images
+                    update_job_status(
+                        status,
+                        current=i + 1,
+                        message=(
+                            f"Saved {filename}; average image size: "
+                            f"{average_image_bytes / MEBIBYTE:.1f} MB; estimated remaining: "
+                            f"{remaining_bytes / MEBIBYTE:.1f} MB."
+                        )
+                    )
 
-        entry = {
-            "id": detail.id,
-            "file": filename,
-            "lat": detail.lat,
-            "lon": detail.lon,
-            "heading": detail.heading,
-            "links": [{"id": link.pano.id, "direction": math.degrees(link.direction)}
-                      for link in detail.links]
-        }
-        for field in (
-            "capture_year", "capture_month", "capture_date", "capture_date_precision",
-            "pitch", "roll", "width", "height"
-        ):
-            entry[field] = record[field]
-        route_index = planned_item.get("route_index") if planned_item else None
-        if (isinstance(route_index, int) and not isinstance(route_index, bool)):
-            entry["route_index"] = route_index
-        if view_copy_created:
-            entry["view_file"] = os.path.join("view", view_filename).replace(os.sep, "/")
-        downloaded_data.append(entry)
+                if detail.depth is not None:
+                    depth_dir = os.path.join(tour_path, "depth")
+                    os.makedirs(depth_dir, exist_ok=True)
+                    depth_filename = os.path.splitext(filename)[0] + ".npz"
+                    save_depth(detail.depth, os.path.join(depth_dir, depth_filename))
 
-        # প্রতি ছবি নামার সাথে সাথে JSON সেভ রাখা যাতে মাঝপথে থামলেও ডেটা নষ্ট না হয়
-        ordered_data = list(reversed(downloaded_data)) + tour_data if prepend else tour_data + downloaded_data
-        try:
-            write_json_atomic(os.path.join(tour_path, "tour_data.json"), ordered_data)
-        except Exception:
-            increment_job_count(status, "failed", i + 1)
-            raise
+                record = pano_record(detail, zoom_level)
+                metadata_dir = os.path.join(tour_path, "meta")
+                os.makedirs(metadata_dir, exist_ok=True)
+                metadata_filename = os.path.splitext(filename)[0] + ".json"
+                write_json_atomic(os.path.join(metadata_dir, metadata_filename), record)
 
-        if existing_data is not None:
-            stamp_tour_folder(tour_path)
-        increment_job_count(status, download_result, i + 1)
+                entry = {
+                    "id": detail.id,
+                    "file": filename,
+                    "lat": detail.lat,
+                    "lon": detail.lon,
+                    "heading": detail.heading,
+                    "links": [
+                        {"id": link.pano.id, "direction": math.degrees(link.direction)}
+                        for link in detail.links
+                    ]
+                }
+                for field in (
+                    "capture_year", "capture_month", "capture_date",
+                    "capture_date_precision", "pitch", "roll", "width", "height"
+                ):
+                    if field != "capture_year" or year_tour:
+                        entry[field] = record[field]
+                route_index = planned_item.get("route_index") if planned_item else None
+                if isinstance(route_index, int) and not isinstance(route_index, bool):
+                    entry["route_index"] = route_index
+                if view_copy_created:
+                    entry["view_file"] = os.path.join(
+                        "view", view_filename
+                    ).replace(os.sep, "/")
+
+                if current_plan_info is not None and planned_item:
+                    tour_data = [
+                        saved for saved in tour_data + downloaded_data
+                        if not isinstance(saved, dict) or (
+                            saved.get("id") != detail.id
+                            and saved.get("file") != filename
+                        )
+                    ]
+                    tour_data.append(entry)
+                    tour_data.sort(
+                        key=lambda saved: saved.get("route_index", 0)
+                        if isinstance(saved, dict) else 0
+                    )
+                    downloaded_data = []
+                    write_json_atomic(
+                        os.path.join(tour_path, "tour_data.json"), tour_data
+                    )
+                else:
+                    downloaded_data.append(entry)
+                    ordered_data = (
+                        list(reversed(downloaded_data)) + tour_data
+                        if prepend else tour_data + downloaded_data
+                    )
+                    write_json_atomic(
+                        os.path.join(tour_path, "tour_data.json"), ordered_data
+                    )
+
+                if existing_data is not None:
+                    stamp_tour_folder(tour_path)
+                if current_plan_info is not None and planned_item:
+                    planned_item["status"] = (
+                        "skipped" if download_result == "skipped" else "done"
+                    )
+                    planned_item.pop("error", None)
+                    version_info.stamp_info(current_plan_info)
+                    write_json_atomic(
+                        os.path.join(tour_path, "tour_info.json"), current_plan_info
+                    )
+                increment_job_count(status, download_result, i + 1)
+            except Exception as error:
+                if current_plan_info is not None and planned_item:
+                    planned_item["status"] = "failed"
+                    planned_item["error"] = str(error)
+                    version_info.stamp_info(current_plan_info)
+                    write_json_atomic(
+                        os.path.join(tour_path, "tour_info.json"), current_plan_info
+                    )
+                increment_job_count(status, "failed", i + 1)
+                raise
+    finally:
+        if current_plan_info is not None:
+            complete = all(
+                item.get("status") in ("done", "skipped")
+                for item in current_plan_info.get("items", [])
+                if isinstance(item, dict)
+            )
+            current_plan_info["state"] = "complete" if complete else "incomplete"
+            version_info.stamp_info(current_plan_info)
+            write_json_atomic(
+                os.path.join(tour_path, "tour_info.json"), current_plan_info
+            )
 
     if cancel.is_set():
         update_job_status(status, message="Cancellation requested. Completed images were kept.")
@@ -2032,7 +2377,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             tour_info = load_tour_info(t_path)
         except (json.JSONDecodeError, OSError, ValueError) as e:
             return self.send_json({"ok": False, "error": f"Could not read tour info: {str(e)}"}, 500)
-        year_tour = is_year_tour(tour_info, tour_data)
+        year_tour = is_year_tour(tour_info, tour_data, os.path.basename(t_path))
 
         removed_entry = tour_data[0] if side == "first" else tour_data[-1]
         filename = removed_entry.get("file") if isinstance(removed_entry, dict) else None
@@ -2686,6 +3031,16 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 for field in ("capture_year", "place_name", "state"):
                     if field in tour_info:
                         tour[field] = tour_info[field]
+                plan = tour_info.get("plan")
+                has_plan = isinstance(plan, list)
+                if not has_plan:
+                    plan = tour_info.get("items")
+                    has_plan = isinstance(plan, list)
+                tour["incomplete"] = (
+                    ("state" in tour_info and tour_info["state"] != "complete")
+                    or (has_plan and tour_info.get("state") != "complete")
+                    or tour_info_plan_is_incomplete(tour_info, len(data))
+                )
                 capture_year = tour_capture_year(name, tour_info, data)
                 if capture_year is not None:
                     tour["capture_year"] = capture_year
@@ -3139,7 +3494,6 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 plan = info.get("plan")
                 can_resume = (
                     info.get("capture_year") == year
-                    and info.get("state") in ("downloading", "incomplete", "cancelled")
                     and isinstance(plan, list) and bool(plan)
                 )
                 if can_resume:
@@ -3157,6 +3511,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                         else:
                             existing_data = []
                         validate_resumable_history_data(existing_data, validated_plan, year)
+                        if (info.get("state") == "complete"
+                                and not history_plan_is_incomplete(
+                                    validated_plan, len(existing_data)
+                                )):
+                            can_resume = False
                     except (OSError, ValueError, json.JSONDecodeError):
                         can_resume = False
                 existing.append(folder_name)
@@ -3236,9 +3595,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
             except ValueError as error:
                 return self.send_json({"ok": False, "error": str(error)}, 400)
             if not os.path.isdir(tour_path):
-                return self.send_json({"ok": False, "error": "Historical tour not found."}, 404)
+                return self.send_json({"ok": False, "error": "Tour not found."}, 404)
             try:
-                load_history_resume_context(name, tour_path)
+                info = load_tour_info(tour_path)
+                if info.get("capture_year") is None and isinstance(info.get("items"), list):
+                    load_current_resume_context(name, tour_path)
+                else:
+                    load_history_resume_context(name, tour_path)
             except (OSError, ValueError, json.JSONDecodeError) as error:
                 return self.send_json({"ok": False, "error": str(error)}, 409)
 
@@ -3328,7 +3691,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 error = trace_failure_message(report)
                 if error:
                     raise RuntimeError(error)
-                background_download_worker(status, cancel, tour_name, tour_path, panos)
+                download_worker(
+                    status, cancel, tour_name, tour_path, panos,
+                    payload.get("start_link", ""), payload.get("end_link", ""),
+                    (s_lat, s_lon), (e_lat, e_lon)
+                )
 
             if not jobs.start_job("download", tour_name, work):
                 return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
@@ -3359,7 +3726,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     existing_data = json.load(f)
                 if not isinstance(existing_data, list):
                     raise ValueError("Tour data must be a JSON list.")
-                if is_year_tour(load_tour_info(tour_path), existing_data):
+                if is_year_tour(load_tour_info(tour_path), existing_data, tour_name):
                     raise ValueError(
                         "Cannot extend or prepend a year-specific historical tour because it would mix capture years."
                     )
@@ -3426,7 +3793,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     existing_data = json.load(f)
                 if not isinstance(existing_data, list):
                     raise ValueError("Tour data must be a JSON list.")
-                if is_year_tour(load_tour_info(tour_path), existing_data):
+                if is_year_tour(load_tour_info(tour_path), existing_data, tour_name):
                     raise ValueError(
                         "Cannot extend or prepend a year-specific historical tour because it would mix capture years."
                     )

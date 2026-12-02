@@ -1345,6 +1345,7 @@ function renderTours(tours, offloaded = []) {
 
     const placeGroups = new Map();
     filteredItems.forEach(tour => {
+        if (tour.capture_year == null) return;
         const placeKey = typeof tour.place_key === 'string' && tour.place_key
             ? tour.place_key
             : null;
@@ -1366,7 +1367,7 @@ function renderTours(tours, offloaded = []) {
             ? t.place_key
             : null;
         let cardContainer = toursList;
-        const placeGroup = placeKey ? placeGroups.get(placeKey) : null;
+        const placeGroup = isYearTour && placeKey ? placeGroups.get(placeKey) : null;
         if (placeGroup && placeGroup.count > 1) {
             if (!placeGroupCards.has(placeKey)) {
                 const group = el('section', 'tour-place-group');
@@ -1404,6 +1405,11 @@ function renderTours(tours, offloaded = []) {
         const card = el('div', `tour-item${isOffloaded ? ' is-offloaded' : ''}`);
         const meta = el('div', 'tour-meta');
         const verification = isOffloaded ? null : tourVerificationResults.get(t.name);
+        const isIncomplete = !isOffloaded && (
+            t.incomplete === true ||
+            (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') ||
+            (verification && verification.resumable)
+        );
         const cardTitle = isYearTour
             ? `${t.place_name || fallbackName} — ${t.capture_year}`
             : (isOffloaded ? t.key : t.name);
@@ -1411,10 +1417,7 @@ function renderTours(tours, offloaded = []) {
         if (isOffloaded) {
             meta.appendChild(el('span', 'badge-offloaded', 'Offloaded / Not on Disk'));
         }
-        if (!isOffloaded && (
-            (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') ||
-            (verification && verification.resumable)
-        )) {
+        if (isIncomplete) {
             meta.appendChild(el('span', 'tour-state-badge', 'Incomplete'));
         }
 
@@ -1460,10 +1463,7 @@ function renderTours(tours, offloaded = []) {
             actions.appendChild(node);
             return node;
         };
-        if (!readOnly && !isOffloaded && (
-            (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') ||
-            (verification && verification.resumable)
-        )) {
+        if (!readOnly && isIncomplete) {
             const resumeButton = button(
                 'Resume / Repair',
                 'secondary',

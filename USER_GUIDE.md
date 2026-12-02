@@ -29,6 +29,7 @@
 ১. Google Maps Street View থেকে রাস্তার **শুরুর URL** ও **শেষের URL** কপি করো। চাইলে মাঝের Via Point-ও যোগ করা যায়।
 ২. ড্যাশবোর্ডে ট্যুরের নাম দিয়ে **Scan & Check Historical Years** চাপো। স্ক্যান পথের শুরু ও শেষসহ পাওয়া panorama গুনে দেখায়—শেষের panorama যোগ করতে আলাদা করে **+১** করার প্রয়োজন নেই।
 ৩. বর্তমান imagery নামাতে **Download Current Imagery** ব্যবহার করো। ঐতিহাসিক capture পাওয়া গেলে বছর নির্বাচন করে **Download Selected Years** চাপো।
+যদি **Download Current Imagery** মাঝপথে থেমে যায়, ট্যুরে **Resume / Repair**-এর পাশাপাশি **Extend (+)**-ও দেখা যাবে।
 ৪. Zoom 5 হলো সর্বোচ্চ মানের পছন্দ; তবে প্রতিটি panorama-তে Google-এর দেওয়া সর্বোচ্চ tier পর্যন্তই নামানো যায়। Zoom 5 সাধারণত 13K/16K পর্যন্ত হতে পারে, যদি panorama-তে সেই resolution থাকে। Zoom 4 প্রায় 6K এবং Zoom 3 প্রায় 3K; কম tier-এ জায়গা কম লাগে।
 
 ## ৬. ট্যুর লাইব্রেরি, `⋯` মেনু ও Catalog

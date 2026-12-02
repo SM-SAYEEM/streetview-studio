@@ -116,6 +116,75 @@ class DepthArchive(unittest.TestCase):
         self.assertEqual((metadata["width"], metadata["height"]), (32, 16))
         self.assertTrue(any("average image size: 2.0 MB" in message for message in progress_messages))
 
+    def test_current_imagery_date_does_not_year_lock_tour_or_block_extend(self):
+        self.full.date = types.SimpleNamespace(year=2022, month=3, day=1)
+        tour_name = "TestingResume"
+        tour_path = os.path.join(self.tour_dir, tour_name)
+
+        class Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        def fake_download(_pano, path, *_args, **_kwargs):
+            with open(path, "wb") as file:
+                file.write(b"image")
+            return "done"
+
+        with patch.object(server, "TOURS_DIR", self.tour_dir), \
+                patch.object(server, "TimeoutSession", Session), \
+                patch.object(server.streetview, "find_panorama_by_id", return_value=self.full), \
+                patch.object(server, "download_one", side_effect=fake_download), \
+                patch.object(server, "make_view_copy", return_value=False):
+            server.background_download_worker(
+                self.status, types.SimpleNamespace(is_set=lambda: False),
+                tour_name, tour_path, [
+                    types.SimpleNamespace(id="p1", image_sizes=self.full.image_sizes)
+                ]
+            )
+
+        with open(os.path.join(tour_path, "tour_data.json"), encoding="utf-8") as file:
+            entry = json.load(file)[0]
+        self.assertNotIn("capture_year", entry)
+        with open(os.path.join(tour_path, "meta", "pano_001.json"), encoding="utf-8") as file:
+            self.assertEqual(json.load(file)["capture_year"], 2022)
+
+        get_responses = []
+        get_handler = types.SimpleNamespace(
+            path="/api/tours",
+            request_allowed=lambda: True,
+            send_json=lambda payload, code=200: get_responses.append((payload, code)),
+        )
+        extend_body = json.dumps({"name": tour_name, "extra": 1}).encode("utf-8")
+        post_responses = []
+        post_handler = types.SimpleNamespace(
+            path="/api/extend",
+            headers={
+                "Content-Length": str(len(extend_body)),
+                "Content-Type": "application/json",
+            },
+            request_allowed=lambda: True,
+            rfile=io.BytesIO(extend_body),
+            send_json=lambda payload, code=200: post_responses.append((payload, code)),
+        )
+        post_handler.reject_year_tour_extension = (
+            lambda name: server.StudioHandler.reject_year_tour_extension(post_handler, name)
+        )
+        with patch.object(server, "TOURS_DIR", self.tour_dir), \
+                patch.object(server.jobs, "start_job", return_value=True) as start_job:
+            server.StudioHandler.do_GET(get_handler)
+            server.StudioHandler.do_POST(post_handler)
+
+        listed_tour = next(
+            tour for tour in get_responses[0][0]["tours"]
+            if tour["name"] == tour_name
+        )
+        self.assertNotIn("capture_year", listed_tour)
+        self.assertEqual(post_responses, [({"ok": True}, 200)])
+        self.assertEqual(start_job.call_args.args[:2], ("extend", tour_name))
+
     def test_insufficient_free_space_stops_before_creating_tour(self):
         tour_path = os.path.join(self.tour_dir, "not-created")
         route_pano = types.SimpleNamespace(
