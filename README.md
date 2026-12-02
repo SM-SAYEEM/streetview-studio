@@ -42,6 +42,23 @@ If you are unsure how to set this up on your specific device (Windows, Mac, Linu
 > *"I want to set up and run the open-source project **StreetView Studio** (`github.com/SM-SAYEEM/streetview-studio`) on my device. My operating system is **[Write Windows / Mac / Linux / Android Termux here]**, and I currently have **[mention if Python is installed or not]**. Please read the repository structure and `ARCHITECTURE.md` / `README.md` guidelines (especially the Windows `PYFRPC_NOEXT="1"` flag for `streetlevel`) and guide me step-by-step in simple language on how to download, install, and run it."*
 
 ---
+## Screenshots
+
+| 360° Virtual Driving Viewer | Native Desktop Control Window |
+| :---: | :---: |
+| ![360 Viewer](docs/screenshots/viewer.png) | ![Control Window](docs/screenshots/control-window.png) |
+
+| Dashboard & Route Scanner | Saved Tours Library & Offline Catalog |
+| :---: | :---: |
+| ![Dashboard Upper](docs/screenshots/dashboardUpper.png) | ![Dashboard Lower](docs/screenshots/dashboardLower.png) |
+
+| Update / Check New Years | Historical Route Map Preview |
+| :---: | :---: |
+| ![Update Route](docs/screenshots/updateRoute1.png) | ![Route Map](docs/screenshots/updateRoute2.png) |
+
+| Actions Menu & Safe Removal | Settings & Ambient Audio |
+| :---: | :---: |
+| ![Actions Menu](docs/screenshots/updateRoute3.png) | ![Settings](docs/screenshots/customSettings.png) |
 
 ## Key Features
 
