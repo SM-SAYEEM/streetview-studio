@@ -5,8 +5,10 @@ import os
 import re
 from urllib.parse import unquote, urlparse
 
-import numpy as np
-import requests
+try:
+    import requests
+except ImportError:
+    requests = None
 
 
 def safe_tour_path(tours_dir, name):
@@ -51,7 +53,15 @@ def extract_coords(url_or_text):
     return (float(match.group(1)), float(match.group(2))) if match else (None, None)
 
 
-class TimeoutSession(requests.Session):
+_SessionBase = requests.Session if requests is not None else object
+
+
+class TimeoutSession(_SessionBase):
+    def __init__(self, *args, **kwargs):
+        if requests is None:
+            raise RuntimeError("The 'requests' package is not installed (viewer-only install).")
+        super().__init__(*args, **kwargs)
+
     def request(self, *args, **kwargs):
         kwargs.setdefault("timeout", 20)
         return super().request(*args, **kwargs)
@@ -135,6 +145,7 @@ def pano_record(pano, zoom):
 
 
 def save_depth(depth, path):
+    import numpy as np
     part = path + ".part"
     with open(part, "wb") as file:
         np.savez_compressed(file, depth=np.asarray(depth.data, dtype="float32"))

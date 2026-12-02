@@ -18,7 +18,7 @@ if errorlevel 1 (
     )
 )
 
-python -m PyInstaller --noconfirm --clean --onefile --name "StreetViewStudio" --add-data "studio;studio" server.py
+python -m PyInstaller --noconfirm --clean --onefile --name "StreetViewStudio" --copy-metadata streetlevel --add-data "studio;studio" server.py
 if errorlevel 1 (
     echo Build failed.
     exit /b 1

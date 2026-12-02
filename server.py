@@ -9,18 +9,13 @@ import subprocess
 import sys
 import threading
 import time
-import tkinter as tk
 import uuid
 import webbrowser
-from tkinter import filedialog
 from email import policy
 from email.parser import BytesParser
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-from PIL import Image
 from urllib.parse import urlparse, parse_qs, quote, unquote
-from streetlevel import streetview
 import jobs
-from download_one import download_one, is_good_image
 import inventory
 from helpers import (
     TimeoutSession,
@@ -32,7 +27,25 @@ from helpers import (
     write_json_atomic,
 )
 from match_core import meters
-from view_copy import make_view_copy
+import instance_probe
+import request_utils
+import version_info
+
+try:
+    from PIL import Image
+    from streetlevel import streetview
+    from download_one import download_one, is_good_image
+    from view_copy import make_view_copy
+    DOWNLOADER_IMPORT_ERROR = None
+except ImportError as _import_error:
+    Image = streetview = download_one = is_good_image = make_view_copy = None
+    DOWNLOADER_IMPORT_ERROR = str(_import_error)
+
+NEEDS_DOWNLOADER = frozenset((
+    "/api/scan", "/api/download", "/api/extend", "/api/prepend",
+    "/api/history/scan", "/api/history/download", "/api/history/resume",
+    "/api/verify", "/api/view-copies", "/api/delete-view-copies",
+))
 
 PORT = 8080
 if getattr(sys, "frozen", False):
@@ -187,6 +200,8 @@ def tour_view_copy_flags(tour_path, tour_data):
         master_file = entry.get("file")
         if not tour_file_exists(tour_path, master_file):
             continue
+        if Image is None:
+            continue
         master_path = os.path.realpath(os.path.join(tour_path, master_file))
         try:
             with Image.open(master_path) as image:
@@ -234,6 +249,15 @@ def load_tour_info(tour_path):
     if not isinstance(info, dict):
         raise ValueError("Tour info must be a JSON object.")
     return info
+
+def stamp_tour_folder(tour_path):
+    try:
+        info = load_tour_info(tour_path)
+        version_info.stamp_info(info)
+        write_json_atomic(os.path.join(tour_path, "tour_info.json"), info)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    return True
 
 def tour_base_name(tour_name):
     return re.sub(r"__\d{4}$", "", tour_name)
@@ -793,9 +817,9 @@ def history_scan_worker(status, cancel, name, note, points):
 def build_history_tour_info(scan_result, year_data, capture_year, place_name, folder,
                             start_link, end_link, note, plan):
     route = scan_result["route"]
-    return {
+    info = {
         "schema_version": 1,
-        "streetlevel_version": "0.13.0",
+        "streetlevel_version": version_info.streetlevel_version(),
         "scan_id": scan_result["scan_id"],
         "place_name": place_name,
         "note": note,
@@ -825,6 +849,7 @@ def build_history_tour_info(scan_result, year_data, capture_year, place_name, fo
         "state": "downloading",
         "folder": folder
     }
+    return version_info.stamp_info(info, modifying=False, creating=True)
 
 
 def history_year_plan(year_data, positions_total=None):
@@ -1057,6 +1082,7 @@ def history_download_worker(status, cancel, scan_result, place_name, selected_ye
                 tour_data = []
             year_info["state"] = "downloading"
             year_info["plan"] = plan
+            version_info.stamp_info(year_info)
             write_json_atomic(os.path.join(folder, "tour_info.json"), year_info)
 
         for plan_item in plan:
@@ -1196,6 +1222,7 @@ def history_download_worker(status, cancel, scan_result, place_name, selected_ye
             )
             plan_item["error"] = error_message
             year_info["plan"] = plan
+            version_info.stamp_info(year_info)
             write_json_atomic(os.path.join(folder, "tour_info.json"), year_info)
             year_progress[outcome] += 1
             completed_items += 1
@@ -1216,6 +1243,7 @@ def history_download_worker(status, cancel, scan_result, place_name, selected_ye
             all_done = all(item.get("status") == "done" for item in plan)
             year_info["state"] = "complete" if all_done else "incomplete"
             year_progress["state"] = year_info["state"]
+        version_info.stamp_info(year_info)
         write_json_atomic(os.path.join(folder, "tour_info.json"), year_info)
         with jobs.JOB_LOCK:
             status["finished_tours"].append(os.path.basename(folder))
@@ -1457,6 +1485,8 @@ def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
             increment_job_count(status, "failed", i + 1)
             raise
 
+        if existing_data is not None:
+            stamp_tour_folder(tour_path)
         increment_job_count(status, download_result, i + 1)
 
     if cancel.is_set():
@@ -1483,6 +1513,7 @@ def make_view_copies_worker(status, cancel, tour_name, tour_path):
     if os.path.islink(view_dir):
         raise ValueError("The tour's view directory must not be a symbolic link.")
 
+    changed = False
     for index, entry in enumerate(tour_data):
         if cancel.is_set():
             break
@@ -1506,9 +1537,13 @@ def make_view_copies_worker(status, cancel, tour_name, tour_path):
         if make_view_copy(master_path, view_path):
             entry["view_file"] = view_file
             write_json_atomic(json_file, tour_data)
+            changed = True
             increment_job_count(status, "done", index + 1)
         else:
             increment_job_count(status, "skipped", index + 1)
+
+    if changed:
+        stamp_tour_folder(tour_path)
 
     if cancel.is_set():
         update_job_status(status, message="Cancellation requested. Completed viewing copies were kept.")
@@ -1671,6 +1706,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         try:
             write_json_atomic(json_file, reduced_data)
             if updated_tour_info is not None:
+                version_info.stamp_info(updated_tour_info)
                 write_json_atomic(
                     os.path.join(t_path, "tour_info.json"), updated_tour_info
                 )
@@ -1713,6 +1749,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 error += "; " + "; ".join(restore_errors)
             return self.send_json({"ok": False, "error": error}, 500)
 
+        if updated_tour_info is None:
+            stamp_tour_folder(t_path)
+
         sidecar_errors = []
         sidecars = (
             ("meta", ".json", "metadata"),
@@ -1740,8 +1779,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if not self.request_allowed():
             return self.send_error(403)
         parsed = urlparse(self.path)
-        if parsed.path == "/api/browse-folder":
+        if parsed.path == "/api/ping":
+            self.send_json(instance_probe.ping_payload(version_info.APP_VERSION))
+        elif parsed.path == "/api/browse-folder":
             try:
+                import tkinter as tk
+                from tkinter import filedialog
                 with FOLDER_PICKER_LOCK:
                     root = tk.Tk()
                     try:
@@ -1951,15 +1994,28 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        length = int(self.headers.get("Content-Length", 0))
         if not self.request_allowed():
             return self.send_error(403)
         if parsed.path != "/api/upload-audio" and not self.headers.get("Content-Type", "").startswith("application/json"):
             return self.send_json({"ok": False, "error": "JSON requests only."}, 415)
         if parsed.path == "/api/upload-audio":
+            length = int(self.headers.get("Content-Length", 0))
             self.upload_audio(length)
             return
-        payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+        payload, body_error = request_utils.read_json_body(self.headers, self.rfile)
+        if body_error:
+            message, code = body_error
+            return self.send_json({
+                "ok": False,
+                "error": message,
+                "code": "bad_request"
+            }, code)
+        if DOWNLOADER_IMPORT_ERROR and parsed.path in NEEDS_DOWNLOADER:
+            return self.send_json({
+                "ok": False,
+                "error": "This install is viewer-only (missing: "
+                + DOWNLOADER_IMPORT_ERROR + ")."
+            }, 501)
 
         if parsed.path == "/api/cancel":
             with jobs.JOB_LOCK:
@@ -2083,6 +2139,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 if changed:
                     try:
                         write_json_atomic(json_file, tour_data)
+                        stamp_tour_folder(tour_path)
                     except OSError as error:
                         return self.send_json({"ok": False, "error": f"Could not update tour data: {error}"}, 500)
 
@@ -2096,6 +2153,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
                         return self.send_json({"ok": False, "error": "The tour's view path is not a directory."}, 500)
                 except OSError as error:
                     return self.send_json({"ok": False, "error": f"Could not delete viewing copies: {error}"}, 500)
+                if not changed:
+                    stamp_tour_folder(tour_path)
                 self.send_json({"ok": True})
 
         elif parsed.path == "/api/history/scan":
@@ -2517,8 +2576,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.trim_tour(payload, side)
 
         elif parsed.path == "/api/rename":
-            old_name = payload.get("old_name", "")
-            new_name = sanitize_folder_name(payload.get("new_name", ""))
+            old_name, error = request_utils.text_field(payload, "old_name")
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
+            new_name, error = request_utils.text_field(payload, "new_name")
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
+            new_name = sanitize_folder_name(new_name)
             with jobs.JOB_LOCK:
                 if jobs.job_status["active"]:
                     return self.send_json({"ok": False, "error": "Wait for the running job to finish."}, 409)
@@ -2532,9 +2596,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 self.send_json({"ok": True})
 
         elif parsed.path == "/api/open-folder":
-            tour_name = payload.get("name")
-            if not isinstance(tour_name, str) or not tour_name.strip():
-                return self.send_json({"ok": False, "error": "A tour name is required."}, 400)
+            tour_name, error = request_utils.text_field(payload, "name")
+            if error:
+                return self.send_json({"ok": False, "error": error}, 400)
             try:
                 tour_path = safe_tour_path(tour_name)
             except ValueError:
@@ -2639,7 +2703,7 @@ if __name__ == "__main__":
     port = server.server_address[1]
     if port != PORT:
         print(f"Port {PORT} is already in use; using port {port}.")
-    print(f"StreetView Studio v4.0.0 running at http://localhost:{port}")
+    print(f"StreetView Studio v{version_info.APP_VERSION} running at http://localhost:{port}")
     print("Keep this window open while using the Studio. Press Ctrl+C to stop.")
     if getattr(sys, "frozen", False) or os.environ.get("STUDIO_OPEN_BROWSER") == "1":
         threading.Thread(

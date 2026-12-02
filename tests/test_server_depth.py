@@ -383,7 +383,11 @@ class DepthArchive(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(depth_dir, "pano_001.npz")))
             with open(json_file, encoding="utf-8") as file:
                 self.assertNotIn("view_file", json.load(file)[0])
-            write_json.assert_called_once()
+            self.assertEqual(write_json.call_count, 2)
+            self.assertEqual(
+                {os.path.basename(call[0][0]) for call in write_json.call_args_list},
+                {"tour_data.json", "tour_info.json"}
+            )
         finally:
             server.TOURS_DIR = previous_tours_dir
 
