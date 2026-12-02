@@ -16,7 +16,6 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 ├── LICENSE                         # MIT License
 ├── Launch_Studio.bat               # Windows source launcher; opens the server-selected local URL
 ├── README.md                       # Public overview, features, and setup instructions
-├── ROADMAP.md                      # Product milestones and future-work backlog
 ├── StreetViewStudio.spec           # PyInstaller one-file application configuration
 ├── USER_GUIDE.md                   # End-user setup and usage manual in Bengali
 ├── build_exe.bat                   # Installs PyInstaller if needed and builds the Windows executable
@@ -40,11 +39,13 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 ├── version_info.py                 # Application and streetlevel version reporting
 ├── view_copy.py                    # Creates reduced-width viewer copies while preserving metadata
 ├── docs/
-│   ├── BUILD_SPEC_v4.0.md           # v4.0 implementation cards and verification notes
-│   ├── BUILD_SPEC_v4.1.md           # v4.1.0 implementation cards and verification checklist
-│   ├── TERMUX.md                    # Android viewer-only setup and device limits
-│   └── reference_code/              # Superseded reference modules, patches, and diagnostics
-│       └── README.md                # Notes that live tests were migrated to tests/
+│   ├── BUILD_SPEC_v4.0.md          # v4.0 implementation cards and verification notes
+│   ├── BUILD_SPEC_v4.1.md          # v4.1.0 implementation cards and verification checklist
+│   ├── ROADMAP_v3.md               # Product milestones and future-work backlog
+│   ├── TERMUX.md                  # Android viewer-only setup and device limits
+│   ├── reference_code/            # Superseded reference modules, patches, and diagnostics
+│   │   └── README.md              # Notes that live tests were migrated to tests/
+│   └── reference_v4_1/             # v4.1 reference modules and implementation notes
 ├── tests/                            # Live unittest suite for backend, API, and v4.1.0 modules
 ├── studio/                         # Local dashboard and offline viewer assets
 │   ├── index.html                  # Dashboard forms, scan results, tour library, and settings
