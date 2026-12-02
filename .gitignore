@@ -9,3 +9,7 @@ dist/
 *.spec
 .vscode/
 .kilo/
+catalog.json
+catalog.json.bak
+catalog.json.part
+catalog.damaged-*.json

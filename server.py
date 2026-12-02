@@ -4,6 +4,7 @@ import json
 import copy
 import math
 import errno
+import logging
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,9 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, unquote
 import jobs
 import inventory
+import catalog_core
+import place_update
+import tour_removal
 from helpers import (
     TimeoutSession,
     date_fields,
@@ -48,6 +52,7 @@ NEEDS_DOWNLOADER = frozenset((
 ))
 
 PORT = 8080
+LOGGER = logging.getLogger(__name__)
 if getattr(sys, "frozen", False):
     BASE_DIR = os.path.dirname(sys.executable)
     STUDIO_DIR = os.path.join(getattr(sys, "_MEIPASS"), "studio")
@@ -114,6 +119,10 @@ TOURS_DIR = resolve_tours_directory(CONFIG["tours_directory"])
 
 os.makedirs(STUDIO_DIR, exist_ok=True)
 os.makedirs(TOURS_DIR, exist_ok=True)
+
+def catalog_status():
+    with catalog_core.CATALOG_LOCK:
+        return catalog_core.load_catalog(TOURS_DIR)
 
 def haversine_meters(lat1, lon1, lat2, lon2):
     R = 6371000
@@ -277,6 +286,79 @@ def tour_capture_year(tour_name, tour_info, tour_data=None):
         and not isinstance(entry.get("capture_year"), bool)
     }
     return next(iter(years)) if len(years) == 1 else None
+
+def tour_folder_size_bytes(tour_path):
+    size_bytes = 0
+    for root, _, filenames in os.walk(tour_path):
+        for filename in filenames:
+            try:
+                size_bytes += os.path.getsize(os.path.join(root, filename))
+            except OSError:
+                continue
+    return size_bytes
+
+def catalog_entry_from_files(name, tour_info, data, size_bytes):
+    capture_year = tour_capture_year(name, tour_info, data)
+    place_name = tour_info.get("place_name")
+    if not isinstance(place_name, str) or not place_name.strip():
+        place_name = tour_base_name(name).replace("_", " ").strip()
+    return catalog_core.entry_from_tour(
+        name, tour_info, data, size_bytes, capture_year, place_name
+    )
+
+def read_catalog_entry(name, tour_path):
+    data_path = os.path.join(tour_path, "tour_data.json")
+    if os.path.isfile(data_path):
+        try:
+            with open(data_path, "r", encoding="utf-8") as data_file:
+                data = json.load(data_file)
+        except (OSError, UnicodeError, ValueError):
+            data = []
+    else:
+        data = []
+    if not isinstance(data, list):
+        data = []
+    try:
+        tour_info = load_tour_info(tour_path)
+    except (OSError, UnicodeError, ValueError):
+        tour_info = {}
+    return catalog_entry_from_files(
+        name, tour_info, data, tour_folder_size_bytes(tour_path)
+    )
+
+def catalog_refresh(name):
+    try:
+        tour_path = safe_tour_path(name)
+        if not tour_removal.is_recognized_tour_folder(tour_path):
+            LOGGER.warning("Catalog refresh skipped for unrecognized tour %s", name)
+            return False
+        entry = read_catalog_entry(name, tour_path)
+        with catalog_core.CATALOG_LOCK:
+            catalog, status = catalog_core.load_catalog(TOURS_DIR)
+            if status == "damaged":
+                LOGGER.warning("Catalog refresh skipped because catalog.json is damaged")
+                return False
+            changed = catalog_core.upsert_seen_on_disk(catalog, entry)
+            if changed:
+                catalog_core.save_catalog(TOURS_DIR, catalog)
+        return True
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
+        LOGGER.warning("Catalog refresh failed for %s: %s", name, error)
+        return False
+
+def catalog_rename_entry(old_name, new_name):
+    try:
+        with catalog_core.CATALOG_LOCK:
+            catalog, status = catalog_core.load_catalog(TOURS_DIR)
+            if status == "damaged":
+                LOGGER.warning("Catalog rename skipped because catalog.json is damaged")
+                return False
+            if catalog_core.rename_entry(catalog, old_name, new_name):
+                catalog_core.save_catalog(TOURS_DIR, catalog)
+        return True
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
+        LOGGER.warning("Catalog rename failed for %s: %s", old_name, error)
+        return False
 
 def tours_share_place(first_name, first_info, second_name, second_info):
     first_place = first_info.get("place_name")
@@ -1245,6 +1327,7 @@ def history_download_worker(status, cancel, scan_result, place_name, selected_ye
             year_progress["state"] = year_info["state"]
         version_info.stamp_info(year_info)
         write_json_atomic(os.path.join(folder, "tour_info.json"), year_info)
+        catalog_refresh(os.path.basename(folder))
         with jobs.JOB_LOCK:
             status["finished_tours"].append(os.path.basename(folder))
         update_history_download_progress(
@@ -1339,6 +1422,7 @@ def history_resume_worker(status, cancel, tour_name, tour_path):
         {str(year_data["year"]): tour_path}, "resume",
         start_link, end_link, note
     )
+    catalog_refresh(tour_name)
 
 
 def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
@@ -1544,6 +1628,7 @@ def make_view_copies_worker(status, cancel, tour_name, tour_path):
 
     if changed:
         stamp_tour_folder(tour_path)
+        catalog_refresh(tour_name)
 
     if cancel.is_set():
         update_job_status(status, message="Cancellation requested. Completed viewing copies were kept.")
@@ -1773,7 +1858,276 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if sidecar_errors:
             return self.send_json({"ok": False, "error": "; ".join(sidecar_errors)}, 500)
 
+        catalog_refresh(tour_name)
         self.send_json({"ok": True, "removed": filename, "side": side, "count": len(reduced_data)})
+
+    def catalog_error(self, message, code, status):
+        return self.send_json(
+            {"ok": False, "error": message, "code": code},
+            status
+        )
+
+    def catalog_repair(self, payload):
+        if payload.get("action") != "move_aside":
+            return self.catalog_error("Action must be move_aside.", "invalid_action", 400)
+        with jobs.JOB_LOCK:
+            if jobs.job_status["active"]:
+                return self.catalog_error("A background job is running.", "job_active", 409)
+            with catalog_core.CATALOG_LOCK:
+                _, status = catalog_core.load_catalog(TOURS_DIR)
+                if status != "damaged":
+                    return self.catalog_error("The catalog is not damaged.", "not_damaged", 409)
+                try:
+                    moved_to = catalog_core.move_damaged_aside(TOURS_DIR)
+                except OSError as error:
+                    return self.catalog_error(
+                        f"Could not move the damaged catalog aside: {error}",
+                        "repair_failed",
+                        500
+                    )
+        return self.send_json({"ok": True, "moved_to": moved_to})
+
+    def catalog_sync(self):
+        with jobs.JOB_LOCK:
+            if jobs.job_status["active"]:
+                return self.catalog_error("A background job is running.", "job_active", 409)
+            with catalog_core.CATALOG_LOCK:
+                catalog, status = catalog_core.load_catalog(TOURS_DIR)
+                if status == "damaged":
+                    return self.catalog_error("The catalog is damaged.", "catalog_damaged", 409)
+                changed = 0
+                try:
+                    names = sorted(os.listdir(TOURS_DIR))
+                except OSError as error:
+                    return self.catalog_error(f"Could not list tours: {error}", "sync_failed", 500)
+                for name in names:
+                    if name.startswith(tour_removal.DELETING_PREFIX):
+                        continue
+                    tour_path = os.path.join(TOURS_DIR, name)
+                    if not tour_removal.is_recognized_tour_folder(tour_path):
+                        continue
+                    try:
+                        entry = read_catalog_entry(name, tour_path)
+                    except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
+                        LOGGER.warning("Could not catalog tour %s: %s", name, error)
+                        continue
+                    if catalog_core.upsert_seen_on_disk(catalog, entry):
+                        changed += 1
+                if changed:
+                    try:
+                        catalog_core.save_catalog(TOURS_DIR, catalog)
+                    except OSError as error:
+                        return self.catalog_error(
+                            f"Could not save catalog: {error}",
+                            "sync_failed",
+                            500
+                        )
+                return self.send_json({
+                    "ok": True,
+                    "changed": changed,
+                    "count": len(catalog["entries"])
+                })
+
+    def catalog_import(self, payload):
+        try:
+            imported, report = catalog_core.clean_document(payload.get("document"))
+        except ValueError as error:
+            return self.catalog_error(str(error), "invalid_catalog", 400)
+        with jobs.JOB_LOCK:
+            if jobs.job_status["active"]:
+                return self.catalog_error("A background job is running.", "job_active", 409)
+            with catalog_core.CATALOG_LOCK:
+                local, status = catalog_core.load_catalog(TOURS_DIR)
+                if status == "damaged":
+                    return self.catalog_error("The catalog is damaged.", "catalog_damaged", 409)
+                merged, merge_report = catalog_core.merge_import(local, imported)
+                try:
+                    catalog_core.save_catalog(TOURS_DIR, merged)
+                except OSError as error:
+                    return self.catalog_error(
+                        f"Could not save catalog: {error}",
+                        "import_failed",
+                        500
+                    )
+        return self.send_json({
+            "ok": True,
+            "added": merge_report["added"],
+            "kept_local": merge_report["kept_local"],
+            "skipped": report["rejected"]
+        })
+
+    def catalog_note(self, payload):
+        key, error = request_utils.text_field(payload, "key", max_len=200)
+        if error or not catalog_core.valid_key(key):
+            return self.catalog_error(error or "Invalid catalog key.", "invalid_key", 400)
+        if "backup_note" not in payload:
+            return self.catalog_error("'backup_note' is required.", "invalid_note", 400)
+        backup_note, error = request_utils.text_field(
+            payload, "backup_note", max_len=1000, required=False
+        )
+        if error:
+            return self.catalog_error(error, "invalid_note", 400)
+        with jobs.JOB_LOCK:
+            if jobs.job_status["active"]:
+                return self.catalog_error("A background job is running.", "job_active", 409)
+            with catalog_core.CATALOG_LOCK:
+                catalog, status = catalog_core.load_catalog(TOURS_DIR)
+                if status == "damaged":
+                    return self.catalog_error("The catalog is damaged.", "catalog_damaged", 409)
+                entry = catalog_core.find_entry(catalog, key)
+                if entry is None:
+                    return self.catalog_error("Catalog entry not found.", "not_in_catalog", 404)
+                if entry.get("backup_note") != backup_note:
+                    entry["backup_note"] = backup_note
+                    try:
+                        catalog_core.save_catalog(TOURS_DIR, catalog)
+                    except OSError as save_error:
+                        return self.catalog_error(
+                            f"Could not save catalog: {save_error}",
+                            "note_failed",
+                            500
+                        )
+        return self.send_json({"ok": True})
+
+    def catalog_remove(self, payload):
+        if not tour_removal.confirm_ok(payload.get("confirm")):
+            return self.catalog_error(
+                "Type DELETE TOUR to confirm.", "confirm_required", 400
+            )
+        key, error = request_utils.text_field(payload, "key", max_len=200)
+        if error or not catalog_core.valid_key(key):
+            return self.catalog_error(error or "Invalid catalog key.", "invalid_key", 400)
+        with jobs.JOB_LOCK:
+            with catalog_core.CATALOG_LOCK:
+                catalog, status = catalog_core.load_catalog(TOURS_DIR)
+                if status == "damaged":
+                    return self.catalog_error("The catalog is damaged.", "catalog_damaged", 409)
+                if catalog_core.find_entry(catalog, key) is None:
+                    return self.catalog_error("Catalog entry not found.", "not_in_catalog", 404)
+                if os.path.lexists(os.path.join(TOURS_DIR, key)):
+                    return self.catalog_error(
+                        "The tour is still on disk.", "on_disk", 409
+                    )
+                if jobs.job_status["active"]:
+                    return self.catalog_error("A background job is running.", "job_active", 409)
+                catalog_core.remove_entry(catalog, key)
+                try:
+                    catalog_core.save_catalog(TOURS_DIR, catalog)
+                except OSError as error:
+                    return self.catalog_error(
+                        f"Could not save catalog: {error}",
+                        "remove_failed",
+                        500
+                    )
+        return self.send_json({"ok": True})
+
+    def remove_tour(self, payload):
+        action = payload.get("action")
+        if action not in ("offload", "delete"):
+            return self.catalog_error(
+                "Action must be offload or delete.", "invalid_action", 400
+            )
+        if not tour_removal.confirm_ok(payload.get("confirm")):
+            return self.catalog_error(
+                "Type DELETE TOUR to confirm.", "confirm_required", 400
+            )
+        name, error = request_utils.text_field(payload, "name")
+        if error:
+            return self.catalog_error(error, "invalid_name", 400)
+        backup_note, error = request_utils.text_field(
+            payload, "backup_note", max_len=1000, required=False
+        )
+        if error:
+            return self.catalog_error(error, "invalid_note", 400)
+        try:
+            root = os.path.realpath(TOURS_DIR)
+            candidate_path = os.path.abspath(os.path.join(root, name))
+            if os.path.dirname(candidate_path) == root and os.path.islink(candidate_path):
+                return self.catalog_error(
+                    "Folder is not a recognized tour.", "not_a_tour", 409
+                )
+            tour_path = safe_tour_path(name)
+        except ValueError as error:
+            return self.catalog_error(str(error), "invalid_name", 400)
+        if not os.path.exists(tour_path) or not os.path.isdir(tour_path):
+            return self.catalog_error("Tour folder is not on disk.", "not_on_disk", 404)
+        if not tour_removal.is_recognized_tour_folder(tour_path):
+            return self.catalog_error("Folder is not a recognized tour.", "not_a_tour", 409)
+
+        with jobs.JOB_LOCK:
+            if jobs.job_status["active"]:
+                return self.catalog_error("A background job is running.", "job_active", 409)
+            with catalog_core.CATALOG_LOCK:
+                catalog, status = catalog_core.load_catalog(TOURS_DIR)
+                if status == "damaged":
+                    return self.catalog_error("The catalog is damaged.", "catalog_damaged", 409)
+                if os.path.islink(candidate_path):
+                    return self.catalog_error(
+                        "Folder is not a recognized tour.", "not_a_tour", 409
+                    )
+                if not os.path.exists(tour_path) or not os.path.isdir(tour_path):
+                    return self.catalog_error("Tour folder is not on disk.", "not_on_disk", 404)
+                if not tour_removal.is_recognized_tour_folder(tour_path):
+                    return self.catalog_error(
+                        "Folder is not a recognized tour.", "not_a_tour", 409
+                    )
+
+                if action == "offload":
+                    try:
+                        entry = read_catalog_entry(name, tour_path)
+                        catalog_core.upsert_seen_on_disk(catalog, entry)
+                        catalog_core.mark_offloaded(catalog, name, backup_note)
+                        catalog_core.save_catalog(TOURS_DIR, catalog)
+                    except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
+                        return self.catalog_error(
+                            f"Could not save offload record: {error}",
+                            "offload_failed",
+                            500
+                        )
+                    verified, verified_status = catalog_core.load_catalog(TOURS_DIR)
+                    saved_entry = catalog_core.find_entry(verified, name)
+                    if (verified_status != "ok" or saved_entry is None
+                            or not saved_entry.get("offloaded_at")):
+                        return self.catalog_error(
+                            "The offload record could not be verified; the tour was not removed.",
+                            "offload_unverified",
+                            500
+                        )
+                    result = tour_removal.two_phase_remove(tour_path)
+                    if result["stage"] == "rename":
+                        saved_entry["offloaded_at"] = None
+                        try:
+                            catalog_core.save_catalog(TOURS_DIR, verified)
+                        except OSError as rollback_error:
+                            LOGGER.error("Could not revert offload record for %s: %s", name, rollback_error)
+                        return self.catalog_error(
+                            result.get("error") or "Could not remove the tour folder.",
+                            "remove_failed",
+                            500
+                        )
+                else:
+                    catalog_core.remove_entry(catalog, name)
+                    try:
+                        catalog_core.save_catalog(TOURS_DIR, catalog)
+                    except OSError as error:
+                        return self.catalog_error(
+                            f"Could not save catalog before deletion: {error}",
+                            "remove_failed",
+                            500
+                        )
+                    result = tour_removal.two_phase_remove(tour_path)
+                    if result["stage"] == "rename":
+                        return self.catalog_error(
+                            result.get("error") or "Could not remove the tour folder.",
+                            "remove_failed",
+                            500
+                        )
+                return self.send_json({
+                    "ok": True,
+                    "action": action,
+                    "stage": result["stage"],
+                    "leftover": result.get("leftover")
+                })
 
     def do_GET(self):
         if not self.request_allowed():
@@ -1896,75 +2250,125 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 },
                 "siblings": siblings
             })
+        elif parsed.path == "/api/catalog/export":
+            catalog, status = catalog_status()
+            if status == "damaged":
+                return self.catalog_error(
+                    "The catalog is damaged.", "catalog_damaged", 409
+                )
+            body = json.dumps(
+                catalog, ensure_ascii=False, indent=2, sort_keys=True
+            ).encode("utf-8")
+            filename = f"streetview-catalog-{time.strftime('%Y%m%d')}.json"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header(
+                "Content-Disposition",
+                f'attachment; filename="{filename}"'
+            )
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif parsed.path == "/api/tours":
             tours = []
+            catalog, catalog_state = catalog_status()
+            catalog_probe = copy.deepcopy(catalog)
+            catalog_dirty = False
+            on_disk_names = []
             for name in sorted(os.listdir(TOURS_DIR)):
+                if name.startswith(tour_removal.DELETING_PREFIX):
+                    continue
                 t_path = os.path.join(TOURS_DIR, name)
                 json_file = os.path.join(t_path, "tour_data.json")
                 info_file = os.path.join(t_path, "tour_info.json")
-                if os.path.isdir(t_path) and (
-                    os.path.isfile(json_file) or os.path.isfile(info_file)
-                ):
-                    try:
-                        data_read_error = False
-                        if os.path.isfile(json_file):
-                            try:
-                                with open(json_file, "r", encoding="utf-8") as f:
-                                    data = json.load(f)
-                            except (OSError, UnicodeError, json.JSONDecodeError):
-                                data = []
-                                data_read_error = True
-                            else:
-                                if not isinstance(data, list):
-                                    data = []
-                                    data_read_error = True
-                        else:
-                            data = []
-                        try:
-                            tour_info = load_tour_info(t_path)
-                        except (OSError, ValueError):
-                            tour_info = {}
-                        if not data and not tour_info and not data_read_error:
-                            continue
+                if not tour_removal.is_recognized_tour_folder(t_path):
+                    continue
 
-                        has_view_copies, needs_view_copies = tour_view_copy_flags(t_path, data)
-                        size_bytes = sum(
-                            os.path.getsize(os.path.join(root, filename))
-                            for root, _, filenames in os.walk(t_path)
-                            for filename in filenames
-                        )
-                        route = tour_info.get("route", [])
-                        start = data[0] if data else (
-                            route[0] if isinstance(route, list) and route
-                            else tour_info.get("start", {})
-                        )
-                        end = data[-1] if data else (
-                            route[-1] if isinstance(route, list) and route
-                            else tour_info.get("end", {})
-                        )
-                        tour = {
-                            "name": name,
-                            "count": len(data),
-                            "size_mb": round(size_bytes / (1024 * 1024), 1),
-                            "start_lat": start.get("lat") if isinstance(start, dict) else None,
-                            "start_lon": start.get("lon") if isinstance(start, dict) else None,
-                            "end_lat": end.get("lat") if isinstance(end, dict) else None,
-                            "end_lon": end.get("lon") if isinstance(end, dict) else None,
-                            "has_view_copies": has_view_copies,
-                            "needs_view_copies": needs_view_copies
-                        }
-                        for field in ("capture_year", "place_name", "state"):
-                            if field in tour_info:
-                                tour[field] = tour_info[field]
-                        capture_year = tour_capture_year(name, tour_info, data)
-                        if capture_year is not None:
-                            tour["capture_year"] = capture_year
-                            if not isinstance(tour.get("place_name"), str) or not tour["place_name"].strip():
-                                tour["place_name"] = tour_base_name(name).replace("_", " ").strip()
-                        tours.append(tour)
-                    except Exception:
-                        pass
-            self.send_json({"tours": tours})
+                on_disk_names.append(name)
+                data_read_error = False
+                if os.path.isfile(json_file):
+                    try:
+                        with open(json_file, "r", encoding="utf-8") as data_file:
+                            data = json.load(data_file)
+                    except (OSError, UnicodeError, ValueError):
+                        data = []
+                        data_read_error = True
+                    else:
+                        if not isinstance(data, list):
+                            data = []
+                            data_read_error = True
+                else:
+                    data = []
+                try:
+                    tour_info = load_tour_info(t_path)
+                except (OSError, UnicodeError, ValueError):
+                    tour_info = {}
+                if not data and not tour_info and not data_read_error:
+                    continue
+
+                try:
+                    has_view_copies, needs_view_copies = tour_view_copy_flags(t_path, data)
+                except (OSError, TypeError, ValueError):
+                    has_view_copies, needs_view_copies = False, False
+                size_bytes = tour_folder_size_bytes(t_path)
+                route = tour_info.get("route", [])
+                start = data[0] if data else (
+                    route[0] if isinstance(route, list) and route
+                    else tour_info.get("start", {})
+                )
+                end = data[-1] if data else (
+                    route[-1] if isinstance(route, list) and route
+                    else tour_info.get("end", {})
+                )
+                tour = {
+                    "name": name,
+                    "count": len(data),
+                    "size_mb": round(size_bytes / (1024 * 1024), 1),
+                    "start_lat": start.get("lat") if isinstance(start, dict) else None,
+                    "start_lon": start.get("lon") if isinstance(start, dict) else None,
+                    "end_lat": end.get("lat") if isinstance(end, dict) else None,
+                    "end_lon": end.get("lon") if isinstance(end, dict) else None,
+                    "has_view_copies": has_view_copies,
+                    "needs_view_copies": needs_view_copies
+                }
+                for field in ("capture_year", "place_name", "state"):
+                    if field in tour_info:
+                        tour[field] = tour_info[field]
+                capture_year = tour_capture_year(name, tour_info, data)
+                if capture_year is not None:
+                    tour["capture_year"] = capture_year
+                    if not isinstance(tour.get("place_name"), str) or not tour["place_name"].strip():
+                        tour["place_name"] = tour_base_name(name).replace("_", " ").strip()
+                tours.append(tour)
+
+                note = tour_info.get("note")
+                tour["note"] = note[:500] if isinstance(note, str) else ""
+                tour["offloaded"] = False
+                try:
+                    tour["place_key"] = place_update.place_key(name, tour_info)
+                    entry = catalog_entry_from_files(name, tour_info, data, size_bytes)
+                    if catalog_core.upsert_seen_on_disk(catalog_probe, entry):
+                        catalog_dirty = True
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    tour["place_key"] = ""
+                    LOGGER.warning("Could not build catalog entry for %s: %s", name, error)
+
+            offloaded = []
+            for entry in catalog_core.split_library(catalog, on_disk_names):
+                offloaded_entry = dict(entry)
+                offloaded_entry["place_key"] = place_update.place_key(
+                    entry["key"], {"place_name": entry.get("place_name")}
+                )
+                offloaded.append(offloaded_entry)
+            self.send_json({
+                "tours": tours,
+                "catalog": {
+                    "state": catalog_state,
+                    "count": len(catalog["entries"]),
+                    "dirty": catalog_dirty
+                },
+                "offloaded": offloaded
+            })
         elif parsed.path == "/api/status":
             with jobs.JOB_LOCK:
                 status = dict(jobs.job_status)
@@ -2002,7 +2406,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0))
             self.upload_audio(length)
             return
-        payload, body_error = request_utils.read_json_body(self.headers, self.rfile)
+        max_body_bytes = (
+            catalog_core.MAX_IMPORT_BYTES + 4096
+            if parsed.path == "/api/catalog/import"
+            else request_utils.DEFAULT_MAX_BODY
+        )
+        payload, body_error = request_utils.read_json_body(
+            self.headers, self.rfile, max_bytes=max_body_bytes
+        )
         if body_error:
             message, code = body_error
             return self.send_json({
@@ -2016,6 +2427,23 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 "error": "This install is viewer-only (missing: "
                 + DOWNLOADER_IMPORT_ERROR + ")."
             }, 501)
+
+        if parsed.path == "/api/catalog/repair":
+            return self.catalog_repair(payload)
+        if parsed.path == "/api/catalog/sync":
+            return self.catalog_sync()
+        if parsed.path == "/api/catalog/import":
+            return self.catalog_import(payload)
+        if parsed.path == "/api/catalog/note":
+            return self.catalog_note(payload)
+        if parsed.path == "/api/catalog/remove":
+            return self.catalog_remove(payload)
+        if parsed.path == "/api/tour/remove":
+            return self.remove_tour(payload)
+        if parsed.path == "/api/delete":
+            return self.catalog_error(
+                "Use /api/tour/remove.", "gone", 410
+            )
 
         if parsed.path == "/api/cancel":
             with jobs.JOB_LOCK:
@@ -2155,6 +2583,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     return self.send_json({"ok": False, "error": f"Could not delete viewing copies: {error}"}, 500)
                 if not changed:
                     stamp_tour_folder(tour_path)
+                catalog_refresh(tour_name)
                 self.send_json({"ok": True})
 
         elif parsed.path == "/api/history/scan":
@@ -2497,6 +2926,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 if not new_panos:
                     raise RuntimeError("No further panoramas found ahead.")
                 background_download_worker(status, cancel, tour_name, tour_path, new_panos, existing_data)
+                catalog_refresh(tour_name)
 
             if not jobs.start_job("extend", tour_name, work):
                 return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
@@ -2566,6 +2996,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 if not new_panos:
                     raise RuntimeError("No further panoramas found behind the tour start.")
                 background_download_worker(status, cancel, tour_name, tour_path, new_panos, existing_data, True)
+                catalog_refresh(tour_name)
 
             if not jobs.start_job("prepend", tour_name, work):
                 return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
@@ -2586,6 +3017,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
             with jobs.JOB_LOCK:
                 if jobs.job_status["active"]:
                     return self.send_json({"ok": False, "error": "Wait for the running job to finish."}, 409)
+                _, catalog_state = catalog_status()
+                if catalog_state == "damaged":
+                    return self.catalog_error(
+                        "The catalog is damaged.", "catalog_damaged", 409
+                    )
                 try:
                     old_path, new_path = safe_tour_path(old_name), safe_tour_path(new_name)
                 except ValueError:
@@ -2593,6 +3029,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 if not os.path.exists(old_path) or os.path.exists(new_path):
                     return self.send_json({"ok": False, "error": "Invalid name or destination already exists."}, 400)
                 os.rename(old_path, new_path)
+                catalog_rename_entry(old_name, new_name)
+                catalog_refresh(new_name)
                 self.send_json({"ok": True})
 
         elif parsed.path == "/api/open-folder":
@@ -2618,20 +3056,6 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     500
                 )
             return self.send_json({"ok": True})
-
-        elif parsed.path == "/api/delete":
-            name = payload.get("name", "")
-            with jobs.JOB_LOCK:
-                if jobs.job_status["active"]:
-                    return self.send_json({"ok": False, "error": "Wait for the running job to finish."}, 409)
-                try:
-                    t_path = safe_tour_path(name)
-                except ValueError:
-                    return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
-                if os.path.exists(t_path) and os.path.isdir(t_path):
-                    shutil.rmtree(t_path)
-                    return self.send_json({"ok": True})
-                self.send_json({"ok": False, "error": "Tour folder not found."}, 404)
 
     def upload_audio(self, content_length):
         if content_length <= 0 or content_length > MAX_AUDIO_UPLOAD_BYTES + 1024 * 1024:
@@ -2698,7 +3122,17 @@ def create_http_server():
                 raise
     raise OSError(f"No available localhost port from {PORT} through 65535.")
 
+def sweep_deleting_startup():
+    leftovers = tour_removal.sweep_deleting(TOURS_DIR)
+    if leftovers:
+        LOGGER.warning(
+            "Tour deletion cleanup left these folders for a later startup: %s",
+            ", ".join(leftovers)
+        )
+    return leftovers
+
 if __name__ == "__main__":
+    sweep_deleting_startup()
     server = create_http_server()
     port = server.server_address[1]
     if port != PORT:

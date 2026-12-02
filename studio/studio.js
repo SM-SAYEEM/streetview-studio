@@ -1362,12 +1362,13 @@ async function renameTour(oldName) {
 }
 
 async function deleteTour(name) {
-    if (!confirm(`Are you sure you want to permanently delete "${name}" and all its images?`)) return;
+    const confirm = prompt('Type DELETE TOUR to permanently delete "' + name + '" from disk and catalog:');
+    if (!confirm) return;
 
-    const res = await fetch('/api/delete', {
+    const res = await fetch('/api/tour/remove', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name })
+        body: JSON.stringify({ name, action: "delete", confirm })
     });
     const data = await res.json();
     if (!data.ok) alert(data.error || "Delete failed.");
