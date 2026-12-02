@@ -2639,7 +2639,7 @@ if __name__ == "__main__":
     port = server.server_address[1]
     if port != PORT:
         print(f"Port {PORT} is already in use; using port {port}.")
-    print(f"StreetView Studio v3.0.0 running at http://localhost:{port}")
+    print(f"StreetView Studio v4.0.0 running at http://localhost:{port}")
     print("Keep this window open while using the Studio. Press Ctrl+C to stop.")
     if getattr(sys, "frozen", False) or os.environ.get("STUDIO_OPEN_BROWSER") == "1":
         threading.Thread(

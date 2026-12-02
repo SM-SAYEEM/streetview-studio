@@ -1,7 +1,7 @@
-# StreetView Studio v3.0.0 — Current System Architecture
+# StreetView Studio v4.0.0 — Current System Architecture
 **Author / Creator:** Md Sayeem Sheikh  
 **AI Co-Architect:** Google Gemini  
-**Current Version:** `v3.0.0` (Stable Release)
+**Current Version:** `v4.0.0` (Stable Release)
 
 ---
 
@@ -10,35 +10,60 @@
 
 ## 2. Directory Structure & File Responsibilities
 ```text
-StreetView_Studio_v2/               # Portable root folder (safe to rename/move anywhere)
-├── Launch_Studio.bat               # Windows 1-click launcher (requests browser launch, runs server.py)
-├── build_exe.bat                   # Builds a one-file Windows executable with PyInstaller
-├── server.py                       # Local HTTP server, REST API & background panorama scraper
-├── jobs.py                         # Single-job manager, shared status, lock and cancellation event
-├── download_one.py                 # Retry, decode-check, and atomically promote panorama images
-├── helpers.py                      # Request timeouts and atomic JSON persistence utilities
-├── view_copy.py                    # Create 8192 px viewing copies while preserving metadata
-├── ARCHITECTURE.md                 # Current implemented system blueprint (this file)
-├── ROADMAP.md                      # Future feature backlog & task checklist for Builder AI
-├── README.md                       # Public GitHub documentation & setup guide
-├── USER_GUIDE.md                   # End-user manual in Bengali
+StreetView_Studio/                  # Portable project root (safe to move or rename)
+├── .gitignore                      # Excludes local archives, generated files, and user data
+├── ARCHITECTURE.md                 # Implemented v4.0.0 architecture and API reference
+├── BUILD_SPEC.md                   # Detailed implementation cards, invariants, and verification notes
 ├── LICENSE                         # MIT License
-├── studio/                         # Core Frontend Engine
-│   ├── index.html                  # Dashboard UI (Creator, Scan Estimator, Extend Modal, Tour Library)
-│   ├── style.css                   # Glassmorphism dark UI & dynamic background slideshow styles
-│   ├── studio.js                   # Dashboard API client, progress poller, validated slideshow loader
-│   ├── viewer.html                 # Standalone cinematic virtual tour viewer
-│   ├── viewer.css                  # Viewer HUD, scrollable minimap, 5s Zen-mode, hidden load-box
-│   ├── viewer.js                   # Compass-locked transitions, zoom motion, autopilot, driving keys
-│   ├── pannellum.js                # Local offline Pannellum v2.5.6 engine
-│   ├── pannellum.css               # Local offline Pannellum v2.5.6 stylesheet
-│   ├── logo.png                    # Creator circular emblem (graceful fallback if missing)
-│   └── backgrounds/                # Custom drop-in background images (any filename, auto-validated)
-└── tours/                          # User road archives (ignored by Git via .gitignore)
-    └── <Tour_Name>/                # Self-contained road tour directory
-        ├── tour_data.json          # Ordered panorama sequence metadata
-        ├── pano_001.jpg ...        # Full-resolution equirectangular panorama masters
-        └── view/                   # Optional 8192 px viewer copies; masters remain unchanged
+├── Launch_Studio.bat               # Windows source launcher; opens the server-selected local URL
+├── README.md                       # Public overview, features, and setup instructions
+├── ROADMAP.md                      # Product milestones and future-work backlog
+├── StreetViewStudio.spec           # PyInstaller one-file application configuration
+├── USER_GUIDE.md                   # End-user setup and usage manual in Bengali
+├── build_exe.bat                   # Installs PyInstaller if needed and builds the Windows executable
+├── config.json                     # Persistent app defaults and user settings
+├── download_one.py                 # Validates, retries, and atomically saves a panorama image
+├── helpers.py                      # Shared validation, Street View metadata, timeout, and atomic-write helpers
+├── inventory.py                    # Builds historical-capture availability and coverage reports
+├── jobs.py                         # Background-job state, lock, and cancellation coordination
+├── match_core.py                   # Ordered, distance-aware historical capture matching
+├── server.py                       # Local threaded HTTP server, REST API, and archive workers
+├── view_copy.py                    # Creates reduced-width viewer copies while preserving metadata
+├── docs/
+│   └── reference_code/             # Reference modules, patches, diagnostics, and unittest suite
+│       ├── download_one.py, helpers.py, inventory.py, jobs.py, match_core.py, view_copy.py
+│       │                            # Reference copies of archive and matching modules
+│       ├── render_tours.js, renderer_core.js
+│       │                            # Viewer reference renderer and prototype core
+│       ├── trace_report.py          # Route-trace diagnostics reference
+│       ├── safety_v1.patch          # Earlier request/path-safety implementation reference
+│       ├── viewer_v1.patch          # Earlier viewer-smoothness implementation reference
+│       ├── test_helpers.py, test_jobs_download.py
+│       │                            # Shared-helper and background-download tests
+│       ├── test_match_core.py, test_trace_inventory.py
+│       │                            # Historical matching, inventory, and trace tests
+│       ├── test_history_download.py, test_history_tours.py
+│       │                            # Historical archive creation, resume, and tour tests
+│       └── test_server_depth.py, test_verify_tour.py
+│                                    # Depth-sidecar and read-only tour verification tests
+├── studio/                         # Local dashboard and offline viewer assets
+│   ├── index.html                  # Dashboard forms, scan results, tour library, and settings
+│   ├── logo.png                    # Dashboard branding image
+│   ├── pannellum.js / pannellum.css # Vendored offline Pannellum 2.5.6 viewer engine
+│   ├── style.css                   # Dashboard layout, glass UI, and background slideshow styles
+│   ├── studio.js                   # Dashboard API client, scan/map UI, job status, and settings
+│   ├── viewer.html                 # Standalone local tour viewer page
+│   ├── viewer.css                  # Viewer HUD, route map, minimap, and Zen Mode styles
+│   ├── viewer.js                   # Panorama loading, navigation, comparison, and soundscape controls
+│   ├── audio/                      # User-managed ambient audio tracks; empty by default
+│   └── backgrounds/                # Dashboard slideshow images, validated before display
+└── tours/                          # User-managed archives (ignored by Git)
+    └── <Tour_Name>/                # One direct-child folder per tour or capture year
+        ├── tour_data.json          # Ordered panorama list; legacy fields remain compatible
+        ├── tour_info.json          # Optional historical archive plan and capture-year metadata
+        ├── pano_001.jpg ...        # Panorama master images
+        ├── meta/ and depth/        # Optional panorama metadata and depth-map sidecars
+        └── view/                   # Optional 8192 px copies; masters remain unchanged
 ```
 
 ## 3. Golden Rules (Backward Compatibility & Portability)
@@ -53,10 +78,10 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 3. **Suppressed Pannellum Loading Box:** `.pnlm-load-box { display: none !important; }` in `viewer.css` prevents black loading box flashes during transitions.
 4. **Validated Background Slideshow:** `studio.js` encodes image URLs (`encodeURI`) and validates each image via `Image.onload` before adding to the rotation to prevent black screen frames on corrupt/unsupported formats.
 
-## 5. Implemented Backend REST API (`server.py`)
+## 5. Implemented v4.0.0 Backend REST API (`server.py`)
 - `GET /api/config` & `POST /api/config`: Reads or atomically saves `config.json`. Missing config is created at server startup with default tours path, slideshow interval, Zen timeout, and panorama zoom.
 - `GET /api/browse-folder`: Opens the native Windows folder picker with `tkinter.filedialog.askdirectory()` and returns the selected tours directory or a cancelled response.
-- `GET /api/tours`: Scans `tours/*` for valid `tour_data.json` or a readable `tour_info.json` plan, calculates total MB size recursively with `os.walk`, and returns start/end GPS coordinates. It reports `capture_year`, `place_name`, and `state` from `tour_info.json`; an in-progress plan with no saved images is still listed so it can be resumed, and folders with invalid tour JSON remain listed for verification.
+- `GET /api/tours`: Scans the configured Tours Directory for valid `tour_data.json` or a readable `tour_info.json` plan, calculates total MB size recursively with `os.walk`, and returns start/end GPS coordinates. It reports `capture_year`, `place_name`, and `state` from `tour_info.json`; an in-progress plan with no saved images is still listed so it can be resumed, and folders with invalid tour JSON remain listed for verification.
 - `GET /api/tour-siblings?name=...`: Finds tours from different capture years at the same place, matching `place_name` or the yearless folder base, and returns their folder names, years, image counts, and scan IDs for viewer comparison.
 - **Year-aware tour cards:** Historical titles show `Place — YYYY`, non-complete saved states show an `Incomplete` badge and a **Resume / Repair** action, and the Extend action is omitted for year-specific tours.
 - `POST /api/verify {name}` starts a `verify` background job. It reports malformed tour metadata, missing or undecodable images, dimension mismatches, duplicate files or panorama IDs, non-increasing route indices, capture-year inconsistencies, incomplete `complete` plans/files, and missing viewing copies without modifying tour files. The job result is returned through `GET /api/status`.
@@ -68,6 +93,7 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 - **Tour request safety:** API requests validate the local `Host` and `Origin`; POST bodies require JSON except multipart audio uploads. Tour operations resolve names to direct children of the configured tours directory, and decoded static paths are containment-checked before serving.
 - **Job manager:** `POST /api/download`, `/api/extend`, and `/api/prepend` reserve one background job with `jobs.start_job(kind, tour_name, work)`. Each job resolves its tour folder once and reads `tour_data.json` inside the worker. A concurrent job receives 409.
 - **Threaded requests and folder safety:** `ThreadingHTTPServer` keeps status and UI requests responsive during route tracing/downloads. `jobs.JOB_LOCK` serializes job starts with trim, rename, delete, and Tours Directory changes; the native folder picker has its own lock.
+- **Request logging:** `StudioHandler.log_message()` suppresses routine HTTP request logs, including periodic `/api/status` polling.
 - **Atomic archive pipeline:** Metadata lookups share a `TimeoutSession` with a 20-second request timeout. Before downloading, the worker estimates image bytes from each panorama's largest offered tier and requires that estimate plus a 10% safety margin to fit in `shutil.disk_usage(TOURS_DIR).free`. Each master is downloaded at its largest offered tier (Zoom 5 when available) with JPEG quality 95, writes a `.part.jpg`, retries up to three times, verifies a full decode and the expected dimensions, then atomically replaces the final image. Existing images count as complete only after the same validation. After the first one or two saved images, their measured file sizes update the estimate for remaining images. `tour_data.json` is written through a flushed/fsynced temporary file and atomic replace, and entries are added only after the image is in place. A failed current-imagery download stops the job to preserve route continuity; a tour marked with `capture_year` records that position as failed and continues.
 - **Panorama metadata archive:** Each accepted image gets an atomic `meta/pano_NNN.json` sidecar from `pano_record`, including capture date, image sizes, angles, links, source fields, and JSON-serializable address when available. Tour entries keep the legacy fields unchanged and add optional date, pitch/roll, width/height, and planned `route_index` for year tours. Trim removes the matching sidecar when present. The viewer continues to open legacy tours that have neither `meta/` nor optional fields.
 - **Depth map archive:** The download worker fetches each panorama by ID with `download_depth=True`, retries the lookup without depth if that request raises, and stores an available depth map atomically as `depth/pano_NNN.npz`. Missing depth does not block the image download, and trim removes the matching depth sidecar when present.
@@ -93,7 +119,7 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 - **Dashboard Trim Flow:** The `Trim (-)` card action opens a start/end choice modal. Selecting an endpoint requires an explicit irreversible-deletion `confirm(...)` before the `/api/trim` request is sent.
 - `POST /api/rename` & `POST /api/delete`: Renames or deletes tour folders inside `tours/`.
 
-## 6. Implemented Viewer Engine (`studio/viewer.js`)
+## 6. Implemented v4.0.0 Viewer Engine (`studio/viewer.js`)
 - **Compass-Locked Camera:** Preserves real-world compass bearing (`worldCompassBearing = (oldHeadingDeg + currentYaw) % 360`) across scene switches.
 - **Horizon Correction:** Pannellum's GPano XMP correction remains enabled by default. `?noxmp=1` disables it for visual comparison; the owner confirmed the corrected default gives the right horizon.
 - **Resolution Toggle:** The viewer uses `view_file` when available; the HUD's HD button reloads with `?hd=1` to use full-resolution masters. Tours without viewing-copy metadata display a disabled `HD (Master)` indicator; tours with copies display `HD` in viewing-copy mode and `HD ✓ (Master)` in master mode. Legacy tours continue to load their master images.
@@ -112,10 +138,8 @@ StreetView_Studio_v2/               # Portable root folder (safe to rename/move 
 - **Ambient Audio Settings:** The Settings modal lists available audio, uploads `.mp3`/`.ogg`/`.wav` files (maximum 100 MB), persists the selected track independently of general settings, and removes tracks only after confirmation.
 - **Responsive Settings & Audio Errors:** Modal backdrops and cards scroll within short viewports. Audio list/upload/select failures surface in both the status area and a clear alert rather than silently leaving stale dropdown state.
 - **Route Map Compass:** The offline mini-map labels its north, east, south, and west edges while the camera-direction cone tracks the live compass bearing.
-- **Driving Keyboard Controls:** `W`/`PageUp` (forward), `S`/`PageDown` (backward), `A`/`D` and `ArrowLeft`/`ArrowRight` (yaw), `ArrowUp`/`ArrowDown` (pitch), `Home`/`End` (first/last panorama), `Space` (Autopilot), and `F` (Fullscreen).
 - **Smooth Keyboard Camera Rotation:** Direction-key taps adjust yaw/pitch targets by 7°/5°; held keys advance targets at 75° per second. A frame-rate-independent exponential damper (`1 - exp(-14 * dt)`) glides current orientation to its target, and key release preserves that target. Scene loads and pointer/mouse/touch starts synchronize targets to the current camera orientation.
 - **5-Second Zen Mode:** Adds `.zen-mode` after 5000ms of user inactivity to hide all HUD overlays and cursor.
-- **Dashboard Status Logging:** `StudioHandler.log_message()` suppresses HTTP request logs, including periodic `/api/status` polling.
 
 ## 7. Standalone Windows Packaging
 - Run `build_exe.bat` from the project root on a Windows machine with Python; it installs PyInstaller for that interpreter if needed and builds `dist/StreetViewStudio.exe` as a one-file executable with the complete `studio/` frontend bundle.
