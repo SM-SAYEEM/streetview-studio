@@ -287,6 +287,264 @@ def tour_capture_year(tour_name, tour_info, tour_data=None):
     }
     return next(iter(years)) if len(years) == 1 else None
 
+
+def _route_points(points):
+    if not isinstance(points, list):
+        return []
+    result = []
+    for point in points:
+        if not isinstance(point, dict):
+            continue
+        lat, lon = point.get("lat"), point.get("lon")
+        if valid_tour_point(lat, lon):
+            result.append({"lat": float(lat), "lon": float(lon)})
+    return result
+
+
+def _saved_via_points(info, catalog_entry):
+    saved_via = info.get("via")
+    if isinstance(saved_via, list) and saved_via:
+        result = []
+        for item in saved_via:
+            if not isinstance(item, dict) or not valid_tour_point(item.get("lat"), item.get("lon")):
+                continue
+            link = item.get("link")
+            if not isinstance(link, str) or not link.strip():
+                link = place_update.synthesize_link(item["lat"], item["lon"])
+            result.append({"lat": float(item["lat"]), "lon": float(item["lon"]), "link": link})
+        if result:
+            return result
+
+    links = catalog_entry.get("links") if isinstance(catalog_entry, dict) else None
+    raw_links = links.get("via") if isinstance(links, dict) else None
+    if not isinstance(raw_links, list):
+        return []
+    result = []
+    for link in raw_links:
+        if not isinstance(link, str):
+            continue
+        (lat, lon), error = parse_point_link(link, "Saved via point")
+        if not error:
+            result.append({"lat": lat, "lon": lon, "link": link})
+    return result
+
+
+def _place_route_candidates(target_place_key):
+    disk_candidates = []
+    disk_names = set()
+    disk_years = []
+    for name in sorted(os.listdir(TOURS_DIR), key=str.casefold):
+        if name.startswith(tour_removal.DELETING_PREFIX):
+            continue
+        try:
+            tour_path = safe_tour_path(name)
+            if not tour_removal.is_recognized_tour_folder(tour_path):
+                continue
+        except (OSError, ValueError):
+            continue
+        disk_names.add(catalog_core.catalog_key(name))
+        try:
+            info = load_tour_info(tour_path)
+        except (OSError, UnicodeError, ValueError):
+            info = {}
+        data = []
+        data_path = os.path.join(tour_path, "tour_data.json")
+        if os.path.isfile(data_path):
+            try:
+                with open(data_path, "r", encoding="utf-8") as data_file:
+                    loaded_data = json.load(data_file)
+                data = loaded_data if isinstance(loaded_data, list) else []
+            except (OSError, UnicodeError, ValueError):
+                data = []
+        place_key = place_update.place_key(name, info)
+        if place_key != target_place_key:
+            continue
+        route = _route_points(info.get("route"))
+        if not route:
+            route = _route_points(data)
+        year = tour_capture_year(name, info, data)
+        if year is not None:
+            disk_years.append({"year": year, "folder": name, "state": info.get("state")})
+        disk_candidates.append({
+            "name": name,
+            "info": info,
+            "data": data,
+            "entry": {},
+            "route": route,
+            "via": _saved_via_points(info, {}),
+            "disk": True,
+            "year": year
+        })
+
+    catalog, catalog_state = catalog_status()
+    offloaded_years = []
+    catalog_candidates = []
+    if catalog_state == "ok":
+        for entry in catalog.get("entries", []):
+            name = entry.get("key")
+            if not isinstance(name, str):
+                continue
+            entry_place_key = place_update.place_key(
+                name, {"place_name": entry.get("place_name")}
+            )
+            if entry_place_key != target_place_key:
+                continue
+            is_on_disk = catalog_core.catalog_key(name) in disk_names
+            year = entry.get("capture_year")
+            if not is_on_disk and isinstance(year, int) and not isinstance(year, bool):
+                offloaded_years.append({
+                    "year": year, "folder": name, "state": entry.get("state")
+                })
+            if is_on_disk:
+                continue
+            route = _route_points(entry.get("route_sample"))
+            catalog_candidates.append({
+                "name": name,
+                "info": {},
+                "data": [],
+                "entry": entry,
+                "route": route,
+                "via": _saved_via_points({}, entry),
+                "disk": False,
+                "year": year
+            })
+
+    years = place_update.existing_years(disk_years, offloaded_years)
+    years_on_disk = {
+        year: item for year, item in years.items() if item.get("where") == "on_disk"
+    }
+    years_offloaded = {
+        year: item for year, item in years.items() if item.get("where") == "offloaded"
+    }
+    candidates = disk_candidates + catalog_candidates
+    candidates.sort(key=lambda item: (
+        bool(item["via"]), len(item["route"]), item["disk"]
+    ), reverse=True)
+    return candidates, years_on_disk, years_offloaded, catalog, catalog_state
+
+
+def _resolve_place_route(name):
+    """Resolve saved route metadata without changing any tour or catalog files."""
+    try:
+        disk_path = safe_tour_path(name)
+    except ValueError:
+        disk_path = None
+    requested_disk = bool(
+        disk_path and os.path.isdir(disk_path)
+        and tour_removal.is_recognized_tour_folder(disk_path)
+    )
+    requested_info = {}
+    requested_entry = None
+    if requested_disk:
+        try:
+            requested_info = load_tour_info(disk_path)
+        except (OSError, UnicodeError, ValueError):
+            requested_info = {}
+        requested_place_key = place_update.place_key(name, requested_info)
+    else:
+        requested_place_key = None
+        catalog, catalog_state = catalog_status()
+        if catalog_state == "ok" and catalog_core.valid_key(name):
+            requested_entry = catalog_core.find_entry(catalog, name)
+            if requested_entry is not None:
+                requested_place_key = place_update.place_key(
+                    requested_entry["key"],
+                    {"place_name": requested_entry.get("place_name")}
+                )
+    if requested_place_key is None:
+        return None
+
+    candidates, years_on_disk, years_offloaded, catalog, catalog_state = (
+        _place_route_candidates(requested_place_key)
+    )
+    selected = candidates[0] if candidates else None
+    if selected is None:
+        return None
+
+    info = selected.get("info", {})
+    entry = selected.get("entry", {})
+    route = selected.get("route", [])
+    via = selected.get("via", [])
+    saved_links = entry.get("links") if isinstance(entry.get("links"), dict) else {}
+    start = info.get("start") if isinstance(info.get("start"), dict) else None
+    end = info.get("end") if isinstance(info.get("end"), dict) else None
+    if not start or not valid_tour_point(start.get("lat"), start.get("lon")):
+        start = entry.get("start") if isinstance(entry.get("start"), dict) else None
+    if not end or not valid_tour_point(end.get("lat"), end.get("lon")):
+        end = entry.get("end") if isinstance(entry.get("end"), dict) else None
+    if route:
+        start = start or route[0]
+        end = end or route[-1]
+    for point_name, point in (("start", start), ("end", end)):
+        if not isinstance(point, dict) or not valid_tour_point(point.get("lat"), point.get("lon")):
+            point = route[0] if point_name == "start" and route else (
+                route[-1] if point_name == "end" and route else None
+            )
+        if point is None:
+            if point_name == "start":
+                start = None
+            else:
+                end = None
+            continue
+        link = point.get("link")
+        if not isinstance(link, str) or not link.strip():
+            saved_link = saved_links.get(point_name)
+            link = saved_link if isinstance(saved_link, str) else None
+        if not isinstance(link, str) or not link.strip():
+            link = place_update.synthesize_link(point["lat"], point["lon"])
+        normalized = {"lat": float(point["lat"]), "lon": float(point["lon"]), "link": link}
+        if point_name == "start":
+            start = normalized
+        else:
+            end = normalized
+
+    if via:
+        source = "saved_via"
+    elif len(route) >= 3:
+        count = min(8, len(route) - 2)
+        via = []
+        for index in range(1, count + 1):
+            route_index = round(index * (len(route) - 1) / (count + 1))
+            point = route[route_index]
+            via.append({
+                "lat": point["lat"],
+                "lon": point["lon"],
+                "link": place_update.synthesize_link(point["lat"], point["lon"])
+            })
+        source = "sampled_route"
+    else:
+        via = []
+        source = "endpoints_only"
+
+    place_name = info.get("place_name") or entry.get("place_name")
+    if not isinstance(place_name, str) or not place_name.strip():
+        place_name = selected.get("name", name)
+        place_name = tour_base_name(place_name).replace("_", " ").strip()
+    note = info.get("note")
+    if not isinstance(note, str):
+        note = entry.get("note", "")
+    if not isinstance(note, str):
+        note = ""
+    return {
+        "ok": True,
+        "place_key": requested_place_key,
+        "place_name": place_name,
+        "note": note,
+        "start": start,
+        "via": via,
+        "end": end,
+        "source": source,
+        "years_on_disk": years_on_disk,
+        "years_offloaded": years_offloaded,
+        "_route": route
+    }
+
+
+def _resolve_place_route_by_key(place_key):
+    candidates, _, _, _, _ = _place_route_candidates(place_key)
+    return next((candidate for candidate in candidates if candidate.get("route")), None)
+
+
 def tour_folder_size_bytes(tour_path):
     size_bytes = 0
     for root, _, filenames in os.walk(tour_path):
@@ -817,7 +1075,7 @@ def get_history_scan_result(scan_id):
         return result
 
 
-def history_scan_worker(status, cancel, name, note, points):
+def history_scan_worker(status, cancel, name, note, points, reference_place_key=None):
     route_panos, report = trace_history_route(points, status, cancel)
     if cancel.is_set():
         return
@@ -888,6 +1146,21 @@ def history_scan_worker(status, cancel, name, note, points):
     if no_history_message:
         result["message"] = no_history_message
 
+    if reference_place_key:
+        try:
+            reference = _resolve_place_route_by_key(reference_place_key)
+            if reference and reference.get("route"):
+                similarity = place_update.route_similarity(
+                    reference["route"], route
+                )
+                if similarity is not None:
+                    result["reference"] = {
+                        "place_key": reference_place_key,
+                        "similarity": similarity
+                    }
+        except Exception as error:
+            LOGGER.warning("Could not compare scanned route to saved route: %s", error)
+
     store_history_scan_result(result)
     update_job_status(
         status,
@@ -897,7 +1170,7 @@ def history_scan_worker(status, cancel, name, note, points):
 
 
 def build_history_tour_info(scan_result, year_data, capture_year, place_name, folder,
-                            start_link, end_link, note, plan):
+                            start_link, end_link, note, plan, via=None):
     route = scan_result["route"]
     info = {
         "schema_version": 1,
@@ -931,6 +1204,8 @@ def build_history_tour_info(scan_result, year_data, capture_year, place_name, fo
         "state": "downloading",
         "folder": folder
     }
+    if via:
+        info["via"] = copy.deepcopy(via)
     return version_info.stamp_info(info, modifying=False, creating=True)
 
 
@@ -1069,7 +1344,7 @@ def update_history_download_progress(status, year, year_progress, current, messa
 
 
 def history_download_worker(status, cancel, scan_result, place_name, selected_years,
-                            folders, conflict_mode, start_link, end_link, note):
+                            folders, conflict_mode, start_link, end_link, note, via=None):
     year_specs = []
     estimated_mb = 0.0
     for year_data in selected_years:
@@ -1089,7 +1364,7 @@ def history_download_worker(status, cancel, scan_result, place_name, selected_ye
             plan = history_year_plan(year_data)
             year_info = build_history_tour_info(
                 scan_result, year_data, year, place_name, os.path.basename(folder),
-                start_link, end_link, note, plan
+                start_link, end_link, note, plan, via=via
             )
         total = len(plan)
         year_progress = {
@@ -2169,6 +2444,19 @@ class StudioHandler(SimpleHTTPRequestHandler):
             if result is None:
                 return self.send_json({"ok": False, "error": "Scan result not found or expired."}, 404)
             self.send_json(result)
+        elif parsed.path == "/api/place-route":
+            name = parse_qs(parsed.query).get("name", [""])[0].strip()
+            if not name:
+                return self.send_json({"ok": False, "error": "A tour name or catalog key is required."}, 400)
+            try:
+                route = _resolve_place_route(name)
+            except OSError as error:
+                LOGGER.warning("Could not read saved place route for %s: %s", name, error)
+                return self.send_json({"ok": False, "error": "Could not read the saved route."}, 500)
+            if route is None:
+                return self.send_json({"ok": False, "error": "Tour or catalog entry not found."}, 404)
+            route.pop("_route", None)
+            self.send_json(route)
         elif parsed.path == "/api/tour-siblings":
             tour_name = parse_qs(parsed.query).get("name", [""])[0].strip()
             if not tour_name:
@@ -2591,6 +2879,16 @@ class StudioHandler(SimpleHTTPRequestHandler):
             if not isinstance(name, str) or not name.strip():
                 return self.send_json({"ok": False, "error": "A place name is required."}, 400)
             name = name.strip()
+            reference_place_key = payload.get("reference_place_key")
+            if reference_place_key is not None and (
+                not isinstance(reference_place_key, str) or len(reference_place_key) > 200
+            ):
+                return self.send_json({
+                    "ok": False,
+                    "error": "Reference place key must be text of at most 200 characters."
+                }, 400)
+            if isinstance(reference_place_key, str):
+                reference_place_key = reference_place_key.strip() or None
             (start_lat, start_lon), error = parse_point_link(payload.get("start_link", ""), "Start")
             if error:
                 return self.send_json({"ok": False, "error": error}, 400)
@@ -2625,13 +2923,31 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": False, "error": "Note must be text."}, 400)
 
             def work(status, cancel):
-                history_scan_worker(status, cancel, name, note, points)
+                history_scan_worker(
+                    status, cancel, name, note, points, reference_place_key
+                )
 
             if not jobs.start_job("history_scan", name, work):
                 return self.send_json({"ok": False, "error": "A background job is already running."}, 409)
             self.send_json({"ok": True})
 
         elif parsed.path == "/api/history/download":
+            mode = payload.get("mode")
+            if mode not in (None, "", "add_new_years"):
+                return self.send_json({
+                    "ok": False,
+                    "error": "Unknown historical download mode.",
+                    "code": "bad_mode"
+                }, 400)
+            add_new_years = mode == "add_new_years"
+            requested_conflict_mode = payload.get("conflict_mode")
+            if add_new_years and requested_conflict_mode not in (None, ""):
+                return self.send_json({
+                    "ok": False,
+                    "error": "Conflict modes are not allowed when adding new years.",
+                    "code": "bad_mode"
+                }, 400)
+
             scan_id = payload.get("scan_id")
             if not isinstance(scan_id, str) or not scan_id.strip():
                 return self.send_json({"ok": False, "error": "A scan_id is required."}, 400)
@@ -2644,6 +2960,18 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": False, "error": "A place name is required."}, 400)
             place_name = name.strip()
             base_name = sanitize_folder_name(place_name)
+            if add_new_years:
+                expected_place_key = place_update.place_key(place_name, {})
+                reference = scan_result.get("reference")
+                if (
+                    not isinstance(reference, dict)
+                    or reference.get("place_key") != expected_place_key
+                ):
+                    return self.send_json({
+                        "ok": False,
+                        "error": "The scan does not reference this saved place.",
+                        "code": "place_mismatch"
+                    }, 400)
 
             requested_years = payload.get("years")
             if not isinstance(requested_years, list) or not requested_years:
@@ -2676,11 +3004,54 @@ class StudioHandler(SimpleHTTPRequestHandler):
             except ValueError as error:
                 return self.send_json({"ok": False, "error": str(error)}, 400)
 
-            conflict_mode = payload.get("conflict_mode")
+            conflict_mode = requested_conflict_mode
             if conflict_mode not in (None, "", "redo_backup", "resume"):
-                return self.send_json({"ok": False, "error": "Conflict mode must be redo_backup or resume."}, 400)
+                return self.send_json({
+                    "ok": False,
+                    "error": "Conflict mode must be redo_backup or resume.",
+                    "code": "bad_mode"
+                }, 400)
             if conflict_mode == "":
                 conflict_mode = None
+
+            if add_new_years:
+                existing_folders = [
+                    {
+                        "folder": os.path.basename(folders[str(year_data["year"])]),
+                        "year": year_data["year"]
+                    }
+                    for year_data in selected_years
+                    if os.path.lexists(folders[str(year_data["year"])])
+                ]
+                if existing_folders:
+                    return self.send_json({
+                        "ok": False,
+                        "error": "One or more selected year folders already exist.",
+                        "code": "year_exists",
+                        "details": existing_folders
+                    }, 409)
+
+                catalog, catalog_state = catalog_status()
+                place_key = place_update.place_key(place_name, {})
+                if catalog_state == "ok":
+                    selected_year_set = {
+                        year_data["year"] for year_data in selected_years
+                    }
+                    offloaded = [
+                        {"key": entry["key"], "year": entry.get("capture_year")}
+                        for entry in catalog.get("entries", [])
+                        if entry.get("capture_year") in selected_year_set
+                        and place_update.place_key(
+                            entry["key"], {"place_name": entry.get("place_name")}
+                        ) == place_key
+                    ]
+                    if offloaded:
+                        return self.send_json({
+                            "ok": False,
+                            "error": "One or more selected years are already offloaded.",
+                            "code": "year_offloaded",
+                            "details": offloaded
+                        }, 409)
 
             existing = []
             existing_details = []
@@ -2747,10 +3118,36 @@ class StudioHandler(SimpleHTTPRequestHandler):
             if not isinstance(start_link, str) or not isinstance(end_link, str) or not isinstance(note, str):
                 return self.send_json({"ok": False, "error": "Route links and note must be text."}, 400)
 
+            via_links = payload.get("via_links", [])
+            if via_links is None:
+                via_links = []
+            if not isinstance(via_links, list) or len(via_links) > 20:
+                return self.send_json({
+                    "ok": False,
+                    "error": "Via points must be a list of at most 20 full Maps links."
+                }, 400)
+            via = []
+            for index, link in enumerate(via_links, 1):
+                if not isinstance(link, str) or len(link) > 2000:
+                    return self.send_json({
+                        "ok": False,
+                        "error": "Each via point must be text of at most 2000 characters."
+                    }, 400)
+                (via_lat, via_lon), error = parse_point_link(
+                    link, f"Via point {index}"
+                )
+                if error:
+                    return self.send_json({"ok": False, "error": error}, 400)
+                via.append({
+                    "lat": via_lat,
+                    "lon": via_lon,
+                    "link": link.strip()
+                })
+
             def work(status, cancel):
                 history_download_worker(
                     status, cancel, scan_result, place_name, selected_years,
-                    folders, conflict_mode, start_link, end_link, note
+                    folders, conflict_mode, start_link, end_link, note, via=via
                 )
 
             if not jobs.start_job("history_download", place_name, work):

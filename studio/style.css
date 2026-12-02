@@ -226,6 +226,7 @@ input:focus { border-color: var(--primary); }
     cursor: pointer;
 }
 .year-card.year-selected { border-color: rgba(59, 130, 246, 0.75); }
+.year-card.year-archived { cursor: default; opacity: 0.72; }
 .year-select {
     width: 17px;
     height: 17px;
@@ -245,6 +246,17 @@ input:focus { border-color: var(--primary); }
 }
 .year-card-heading strong { color: #fff; font-size: 15px; }
 .year-card-content p { color: #cbd5e1; font-size: 12px; overflow-wrap: anywhere; }
+.year-archive-status { color: #94a3b8 !important; font-weight: 600; }
+.route-change-warning {
+    padding: 10px 12px;
+    border: 1px solid rgba(245, 158, 11, 0.5);
+    border-radius: 8px;
+    background: rgba(120, 53, 15, 0.24);
+    color: #fcd34d;
+    font-size: 13px;
+}
+.route-change-confirm-label { display: flex; align-items: center; gap: 8px; color: #fef3c7; font-size: 13px; }
+.route-change-confirm { accent-color: var(--primary); }
 .route-preview {
     margin-top: 14px;
     padding: 12px;
@@ -350,7 +362,10 @@ input:focus { border-color: var(--primary); }
     border-radius: 12px;
     background: rgba(15, 23, 42, 0.48);
 }
+.tour-place-header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .tour-place-heading { margin: 0 0 12px; color: #bfdbfe; font-size: 15px; }
+.tour-place-header .tour-place-heading { flex: 1; min-width: 0; margin: 0; text-align: left; }
+.tour-place-header .btn { flex: 0 0 auto; }
 .tour-place-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
@@ -390,20 +405,19 @@ input:focus { border-color: var(--primary); }
     border-radius: 10px;
     padding: 14px 16px;
     display: flex;
-    flex-direction: column;
-    flex-wrap: nowrap;
-    justify-content: flex-start;
-    align-items: flex-start;
-    gap: 12px;
-    min-height: 128px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px 14px;
 }
 
-.tour-meta { width: 100%; min-height: 52px; }
+.tour-meta { flex: 1 1 160px; min-width: 0; }
 .tour-meta h3 { font-size: 15px; color: #fff; margin-bottom: 4px; word-break: break-word; }
 .tour-state-badge { display: inline-block; margin: 0 0 6px; padding: 2px 8px; border-radius: 12px; background: rgba(245, 158, 11, 0.18); color: #fbbf24; font-size: 11px; font-weight: 700; }
 .tour-stats { font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
-.tour-actions { display: flex; gap: 8px; flex-wrap: wrap; width: 100%; margin-top: auto; }
-.verify-result { width: 100%; padding: 10px 12px; border-radius: 8px; font-size: 12px; }
+.tour-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 0 0 auto; flex-wrap: wrap; max-width: 100%; }
+.verify-result { flex: 1 0 100%; padding: 10px 12px; border-radius: 8px; font-size: 12px; }
 .verify-result-success { color: #6ee7b7; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); }
 .verify-result-error { color: #fecaca; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); }
 .verify-result-heading { font-weight: 700; margin-bottom: 4px; }
@@ -434,6 +448,15 @@ input:focus { border-color: var(--primary); }
 }
 .modal-card { max-width: 520px; width: 100%; max-height: 88vh; overflow-y: auto; }
 .modal-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.place-route-modal { max-width: 620px; }
+.place-route-modal h2 { overflow-wrap: anywhere; }
+.place-route-summary { display: grid; gap: 6px; margin: 14px 0; }
+.place-route-summary p { padding: 8px 10px; border-radius: 7px; background: rgba(10, 12, 16, 0.55); font-size: 13px; overflow-wrap: anywhere; }
+.place-route-summary strong, .place-route-years strong { color: #bfdbfe; }
+.place-route-source { color: #bfdbfe; font-size: 13px; }
+.place-route-warning { color: #fbbf24; }
+.place-route-years { margin: 12px 0; font-size: 13px; overflow-wrap: anywhere; }
+.place-route-actions { margin-top: 18px; }
 
 .directory-picker {
     display: flex;
@@ -475,4 +498,6 @@ input:focus { border-color: var(--primary); }
     .route-preview-controls input[type="range"] { flex: 1 1 120px; }
     .via-point-row { align-items: stretch; flex-direction: column; }
     .via-point-row .btn { align-self: flex-start; }
+    .tour-place-header { align-items: flex-start; }
+    .tour-actions { justify-content: flex-start; }
 }

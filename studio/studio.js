@@ -53,6 +53,8 @@ let catalogSyncChecked = false;
 let settingsReadyPromise = Promise.resolve();
 let savedToursOnDisk = [];
 let savedToursOffloaded = [];
+let updateContext = null;
+let updateDownloadInProgress = false;
 const tourVerificationResults = new Map();
 
 const zoomQualityNames = {
@@ -194,7 +196,8 @@ btnScan.addEventListener('click', async () => {
                 start_link: startLink,
                 end_link: routeLinks.endLink,
                 via_links: routeLinks.viaLinks,
-                note: document.getElementById('route-note').value.trim()
+                note: document.getElementById('route-note').value.trim(),
+                ...(updateContext ? { reference_place_key: updateContext.place_key } : {})
             })
         });
         const data = await readJsonResponse(res);
@@ -271,16 +274,20 @@ btnDownloadYears.addEventListener('click', async () => {
 });
 
 async function requestHistoryDownload(years, name, conflictMode) {
+    const isUpdate = Boolean(updateContext);
     const request = async (archiveName, mode) => {
+        const routeLinks = getHistoryRouteLinks();
         const payload = {
             scan_id: historyScanResult.scan_id,
             years,
             name: archiveName,
             start_link: document.getElementById('start-link').value.trim(),
-            end_link: getHistoryRouteLinks().endLink,
+            end_link: routeLinks.endLink,
+            via_links: routeLinks.viaLinks,
             note: document.getElementById('route-note').value.trim()
         };
-        if (mode) payload.conflict_mode = mode;
+        if (isUpdate) payload.mode = 'add_new_years';
+        else if (mode) payload.conflict_mode = mode;
         const response = await fetch('/api/history/download', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -289,8 +296,11 @@ async function requestHistoryDownload(years, name, conflictMode) {
         return { response, data: await readJsonResponse(response) };
     };
 
-    let { response, data } = await request(name, conflictMode);
-    if (response.status === 409 && Array.isArray(data.existing)) {
+    let { response, data } = await request(
+        isUpdate ? updateContext.place_name : name,
+        isUpdate ? undefined : conflictMode
+    );
+    if (!isUpdate && response.status === 409 && Array.isArray(data.existing)) {
         const details = Array.isArray(data.details) ? data.details : [];
         const canResume = details.length > 0 && details.every(item => item.can_resume === true);
         const options = canResume
@@ -323,6 +333,7 @@ async function requestHistoryDownload(years, name, conflictMode) {
     if (!response.ok || !data.ok) {
         throw new Error(data.error || `Could not start historical download (HTTP ${response.status}).`);
     }
+    if (isUpdate) updateDownloadInProgress = true;
 }
 
 document.getElementById('start-link').addEventListener('input', invalidateHistoryScan);
@@ -347,6 +358,7 @@ function resetRoutePreviewView() {
 }
 
 function invalidateHistoryScan() {
+    if (updateContext) updateContext = null;
     if (!historyScanResult) return;
     historyScanResult = null;
     yearCards.replaceChildren();
@@ -443,7 +455,10 @@ function updateYearDownloadControls() {
     const selected = getSelectedYears();
     const hasRoute = Boolean(historyScanResult &&
         Array.isArray(historyScanResult.route) && historyScanResult.route.length > 0);
-    btnDownloadYears.disabled = activeJob || !hasRoute || selected.length === 0;
+    const routeChangeConfirmed = !yearCards.querySelector('.route-change-confirm') ||
+        yearCards.querySelector('.route-change-confirm').checked;
+    btnDownloadYears.disabled = activeJob || !hasRoute || selected.length === 0 ||
+        !routeChangeConfirmed;
 
     if (selected.length === 0) {
         yearSelectionSummary.textContent = "Select one or more years to estimate the combined size.";
@@ -490,13 +505,61 @@ function renderHistoryScan(result) {
     });
 
     yearCards.replaceChildren();
+    const referenceSimilarity = result.reference && result.reference.similarity;
+    if (referenceSimilarity && referenceSimilarity.status === 'changed') {
+        const warning = document.createElement('p');
+        warning.className = 'route-change-warning';
+        const share = Number(referenceSimilarity.share_within_tolerance);
+        const percent = Number.isFinite(share) ? Math.round(share * 100) : 0;
+        warning.textContent =
+            `The new scan follows a different road than your saved route (${percent} % of your saved points are within 12 m).`;
+        const confirmLabel = document.createElement('label');
+        confirmLabel.className = 'route-change-confirm-label';
+        const confirmInput = document.createElement('input');
+        confirmInput.type = 'checkbox';
+        confirmInput.className = 'route-change-confirm';
+        confirmInput.addEventListener('change', updateYearDownloadControls);
+        const confirmText = document.createElement('span');
+        confirmText.textContent = 'I understand, continue';
+        confirmLabel.append(confirmInput, confirmText);
+        yearCards.append(warning, confirmLabel);
+    }
+
+    const yearIsArchived = year => {
+        if (!updateContext) return false;
+        const yearKey = String(year);
+        return Object.prototype.hasOwnProperty.call(updateContext.years_on_disk || {}, yearKey) ||
+            Object.prototype.hasOwnProperty.call(updateContext.years_offloaded || {}, yearKey);
+    };
+    if (updateContext && years.length > 0 && !years.some(year => !yearIsArchived(year.year))) {
+        const empty = document.createElement('p');
+        empty.className = 'muted';
+        empty.textContent = 'No new capture years since your last archive.';
+        yearCards.appendChild(empty);
+        const done = document.createElement('button');
+        done.type = 'button';
+        done.className = 'btn secondary small';
+        done.textContent = 'Done';
+        done.addEventListener('click', finishPlaceUpdate);
+        yearCards.appendChild(done);
+    }
     if (years.length === 0) {
         const empty = document.createElement('p');
         empty.className = 'muted';
-        empty.textContent = result.message || (undated.length
-            ? "No dated capture years were found."
-            : "No historical capture years were found along this route.");
+        empty.textContent = updateContext
+            ? 'No new capture years since your last archive.'
+            : (result.message || (undated.length
+                ? "No dated capture years were found."
+                : "No historical capture years were found along this route."));
         yearCards.appendChild(empty);
+        if (updateContext) {
+            const done = document.createElement('button');
+            done.type = 'button';
+            done.className = 'btn secondary small';
+            done.textContent = 'Done';
+            done.addEventListener('click', finishPlaceUpdate);
+            yearCards.appendChild(done);
+        }
     } else {
         years.forEach(year => yearCards.appendChild(createYearCard(year, result)));
     }
@@ -532,6 +595,9 @@ function renderHistoryScan(result) {
     progressText.innerText = result.message || "Historical scan complete.";
     progressPercent.innerText = "100%";
     progressFill.style.width = "100%";
+    if (updateContext) {
+        scanResult.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
 }
 
 function renderRoutePreview() {
@@ -720,8 +786,14 @@ function renderRoutePreview() {
 }
 
 function createYearCard(year, result) {
-    const card = document.createElement('label');
-    card.className = 'year-card';
+    const yearKey = String(year.year);
+    const savedOnDisk = Boolean(updateContext &&
+        Object.prototype.hasOwnProperty.call(updateContext.years_on_disk || {}, yearKey));
+    const offloaded = Boolean(updateContext &&
+        Object.prototype.hasOwnProperty.call(updateContext.years_offloaded || {}, yearKey));
+    const archived = savedOnDisk || offloaded;
+    const card = document.createElement(archived ? 'div' : 'label');
+    card.className = `year-card${archived ? ' year-archived' : ''}`;
     const sequence = Array.isArray(year.sequence) ? year.sequence : [];
     const missingIndices = Array.isArray(year.missing_route_indices) ? year.missing_route_indices : [];
     const largeGaps = Array.isArray(year.large_gaps) ? year.large_gaps : [];
@@ -752,17 +824,20 @@ function createYearCard(year, result) {
         : "No large gaps";
     const status = displayYearStatus(year, result);
 
-    const checkbox = document.createElement('input');
-    checkbox.type = 'checkbox';
-    checkbox.className = 'year-select';
-    checkbox.value = String(year.year);
-    checkbox.disabled = sequence.length === 0;
-    checkbox.setAttribute('aria-label', `Select ${year.year}`);
-    checkbox.addEventListener('change', () => {
-        card.classList.toggle('year-selected', checkbox.checked);
-        updateYearDownloadControls();
-        renderRoutePreview();
-    });
+    let checkbox = null;
+    if (!archived) {
+        checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.className = 'year-select';
+        checkbox.value = yearKey;
+        checkbox.disabled = sequence.length === 0;
+        checkbox.setAttribute('aria-label', `Select ${year.year}`);
+        checkbox.addEventListener('change', () => {
+            card.classList.toggle('year-selected', checkbox.checked);
+            updateYearDownloadControls();
+            renderRoutePreview();
+        });
+    }
 
     const content = document.createElement('div');
     content.className = 'year-card-content';
@@ -775,6 +850,20 @@ function createYearCard(year, result) {
     badge.textContent = status;
     heading.append(title, badge);
     content.appendChild(heading);
+    if (archived) {
+        const archivedStatus = document.createElement('p');
+        archivedStatus.className = 'year-archive-status';
+        if (offloaded) {
+            archivedStatus.textContent = 'Offloaded ☁ already archived';
+        } else {
+            const saved = updateContext.years_on_disk[yearKey];
+            const incomplete = saved && ['incomplete', 'downloading', 'cancelled'].includes(saved.state);
+            archivedStatus.textContent = incomplete
+                ? 'Saved — incomplete, use Resume / Repair'
+                : 'Saved on disk ✓';
+        }
+        content.appendChild(archivedStatus);
+    }
 
     const details = [
         `Date precision: ${precision}`,
@@ -790,8 +879,18 @@ function createYearCard(year, result) {
         detail.textContent = text;
         content.appendChild(detail);
     });
-    card.append(checkbox, content);
+    if (checkbox) card.append(checkbox, content);
+    else card.appendChild(content);
     return card;
+}
+
+function finishPlaceUpdate() {
+    updateContext = null;
+    historyScanResult = null;
+    yearCards.replaceChildren();
+    scanSummary.replaceChildren();
+    scanResult.classList.add('hidden');
+    updateYearDownloadControls();
 }
 
 function displayYearStatus(year, result) {
@@ -948,6 +1047,12 @@ async function refreshServerStatus() {
         } else {
             btnDownload.disabled = false;
             btnCancel.disabled = true;
+            let finishedUpdate = false;
+            if (updateDownloadInProgress && st.kind === 'history_download') {
+                updateDownloadInProgress = false;
+                updateContext = null;
+                finishedUpdate = true;
+            }
             updateYearDownloadControls();
             if (downloadWasActive) {
                 downloadWasActive = false;
@@ -956,6 +1061,8 @@ async function refreshServerStatus() {
                 progressText.innerText = st.error ? `Failed: ${st.error}` : st.message;
                 progressPercent.innerText = pct + "%";
                 progressFill.style.width = pct + "%";
+                if (!finishedUpdate) loadTours();
+            } else if (finishedUpdate) {
                 loadTours();
             }
         }
@@ -1261,14 +1368,20 @@ function renderTours(tours, offloaded = []) {
         if (placeGroup && placeGroup.count > 1) {
             if (!placeGroupCards.has(placeKey)) {
                 const group = el('section', 'tour-place-group');
+                const groupHeader = el('div', 'tour-place-header');
                 const heading = el(
                     'button',
                     'tour-place-heading section-toggle',
                     `${placeGroup.label} (${placeGroup.count} years)`
                 );
                 heading.type = 'button';
+                const updateButton = el('button', 'btn secondary small', 'Update');
+                updateButton.type = 'button';
+                updateButton.title = 'Update / Check New Years for this place';
+                updateButton.addEventListener('click', () => checkNewYears(t));
                 const cards = el('div', 'tour-place-grid');
-                group.append(heading, cards);
+                groupHeader.append(heading, updateButton);
+                group.append(groupHeader, cards);
                 toursList.appendChild(group);
                 UiState.makeCollapsible(
                     `place:${placeKey}`,
@@ -1401,7 +1514,7 @@ function renderTours(tours, offloaded = []) {
 function buildMenuItems(t, currentJobActive, moreButton) {
     if (t.offloaded) {
         const notOnDisk = { disabled: true, title: 'Not on this disk' };
-        return [
+        const items = [
             { label: 'Verify', ...notOnDisk },
             { label: 'Make View Copies', ...notOnDisk },
             { label: 'Extend (+)', ...notOnDisk },
@@ -1413,16 +1526,19 @@ function buildMenuItems(t, currentJobActive, moreButton) {
                 onSelect: () => editBackupNote(t)
             },
             {
-                label: 'Update / Check New Years',
-                onSelect: () => checkNewYears(t)
-            },
-            {
                 label: 'Remove from Catalog',
                 danger: true,
                 separatorBefore: true,
                 onSelect: () => requestRemoval(t)
             }
         ];
+        if (t.capture_year != null) {
+            items.splice(items.length - 1, 0, {
+                label: 'Update / Check New Years',
+                onSelect: () => checkNewYears(t)
+            });
+        }
+        return items;
     }
 
     const hasViewCopies = Boolean(t.has_view_copies);
@@ -1474,6 +1590,13 @@ function buildMenuItems(t, currentJobActive, moreButton) {
             onSelect: () => requestRemoval({ ...t, removalAction: 'delete' })
         }
     );
+    if (t.capture_year != null) {
+        items.push({
+            label: 'Update / Check New Years',
+            separatorBefore: true,
+            onSelect: () => checkNewYears(t)
+        });
+    }
     return items;
 }
 
@@ -1500,8 +1623,122 @@ async function editBackupNote(t) {
     }
 }
 
-function checkNewYears(t) {
-    alert(`Update / Check New Years for "${t.name}" will be available in a later update.`);
+async function checkNewYears(t) {
+    const tourName = t.name || t.key;
+    try {
+        const response = await fetch(`/api/place-route?name=${encodeURIComponent(tourName)}`, {
+            cache: 'no-store'
+        });
+        const data = await readJsonResponse(response);
+        if (!response.ok || !data.ok) {
+            throw new Error(data.error || `Could not load the saved route (HTTP ${response.status}).`);
+        }
+
+        const backdrop = document.createElement('div');
+        backdrop.className = 'modal-backdrop place-route-backdrop';
+        const card = document.createElement('section');
+        card.className = 'card modal-card place-route-modal';
+        card.setAttribute('role', 'dialog');
+        card.setAttribute('aria-modal', 'true');
+        card.setAttribute('aria-labelledby', 'place-route-title');
+        const title = document.createElement('h2');
+        title.id = 'place-route-title';
+        title.textContent = `Update / Check New Years — ${data.place_name}`;
+        card.appendChild(title);
+
+        const pointSummary = point => {
+            if (!point || !Number.isFinite(Number(point.lat)) || !Number.isFinite(Number(point.lon))) {
+                return 'Unavailable';
+            }
+            return `${Number(point.lat).toFixed(5)}, ${Number(point.lon).toFixed(5)}`;
+        };
+        const summary = document.createElement('div');
+        summary.className = 'place-route-summary';
+        [
+            ['Start', pointSummary(data.start)],
+            [`Via (${Array.isArray(data.via) ? data.via.length : 0})`,
+                Array.isArray(data.via) && data.via.length
+                    ? data.via.map(pointSummary).join(' → ')
+                    : 'None'],
+            ['End', pointSummary(data.end)]
+        ].forEach(([label, value]) => {
+            const row = document.createElement('p');
+            const strong = document.createElement('strong');
+            strong.textContent = `${label}: `;
+            const detail = document.createElement('span');
+            detail.textContent = value;
+            row.append(strong, detail);
+            summary.appendChild(row);
+        });
+        card.appendChild(summary);
+
+        const sourceNote = document.createElement('p');
+        sourceNote.className = data.source === 'endpoints_only'
+            ? 'place-route-source place-route-warning'
+            : 'place-route-source';
+        sourceNote.textContent = data.source === 'saved_via'
+            ? 'Using the route points saved with your tour.'
+            : data.source === 'sampled_route'
+                ? 'Using points sampled from your saved route.'
+                : 'Only start and end were saved; the route between them may differ from your original.';
+        card.appendChild(sourceNote);
+
+        const years = document.createElement('div');
+        years.className = 'place-route-years';
+        const yearsHeading = document.createElement('strong');
+        yearsHeading.textContent = 'Already archived: ';
+        years.appendChild(yearsHeading);
+        const yearLabels = [];
+        Object.keys(data.years_on_disk || {}).forEach(year => yearLabels.push(`✓ ${year}`));
+        Object.keys(data.years_offloaded || {}).forEach(year => yearLabels.push(`☁ ${year}`));
+        const yearsText = document.createElement('span');
+        yearsText.textContent = yearLabels.length ? yearLabels.join(', ') : 'None';
+        years.appendChild(yearsText);
+        card.appendChild(years);
+
+        const actions = document.createElement('div');
+        actions.className = 'modal-actions place-route-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'btn secondary';
+        cancel.textContent = 'Cancel';
+        const scan = document.createElement('button');
+        scan.type = 'button';
+        scan.className = 'btn primary';
+        scan.textContent = 'Scan route';
+        actions.append(cancel, scan);
+        card.appendChild(actions);
+        backdrop.appendChild(card);
+        document.body.appendChild(backdrop);
+
+        const close = () => backdrop.remove();
+        cancel.addEventListener('click', close);
+        backdrop.addEventListener('click', event => {
+            if (event.target === backdrop) close();
+        });
+        scan.addEventListener('click', () => {
+            document.getElementById('tour-name').value = data.place_name || '';
+            document.getElementById('start-link').value = data.start ? data.start.link : '';
+            document.getElementById('end-link').value = data.end ? data.end.link : '';
+            document.getElementById('route-note').value = data.note || '';
+            viaPointLinks.replaceChildren();
+            (Array.isArray(data.via) ? data.via : []).forEach(point => {
+                if (point && typeof point.link === 'string') addViaPointRow(point.link);
+            });
+            updateContext = {
+                place_key: data.place_key,
+                place_name: data.place_name,
+                years_on_disk: data.years_on_disk || {},
+                years_offloaded: data.years_offloaded || {}
+            };
+            updateDownloadInProgress = false;
+            close();
+            btnScan.click();
+        });
+        scan.focus();
+    } catch (error) {
+        alert(error.message || 'Could not load the saved route.');
+    }
 }
 
 async function requestRemoval(t) {
