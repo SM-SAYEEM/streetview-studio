@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>StreetView Tour Viewer</title>
+    <link rel="stylesheet" href="../../../studio/pannellum.css">
+    <link rel="stylesheet" href="../../../studio/viewer.css">
+    
+<link rel="stylesheet" href="EXTRA.css"></head>
+<body>
+    <!-- উপরের তথ্য ও ফুলস্ক্রিন বাটন -->
+    <div id="top-hud" class="hud-element">
+        <span id="tour-title" class="title-tag">ভাঙ্গা গ্রামের পুরনো সড়ক ও বাজার (Very Long Place Name)</span>
+        <span class="divider">|</span>
+        <span id="step-counter">123 / 456</span>
+        <span id="active-year" class="active-year" aria-live="polite">2022</span>
+        <label id="year-compare-control" class="year-compare-control">
+            <span>Compare:</span>
+            <select id="year-compare-select" aria-label="Compare with another capture year">
+                <option value="">Off</option>
+            </select>
+        </label>
+        <button id="btn-year-compare" type="button" title="Toggle A/B comparison (C)">B (C)</button>
+        <button id="btn-hd" type="button" aria-pressed="false" title="Toggle HD / 8K master view (H)">HD</button>
+        <button id="btn-keyboard-help" type="button" aria-controls="keyboard-help" aria-expanded="false" title="Show Keyboard Shortcuts (K / ?)">?</button>
+        <button id="btn-fullscreen" title="Toggle fullscreen (F)">&#x26F6;</button>
+    </div>
+    <aside id="keyboard-help" class="hud-element keyboard-help" role="dialog" aria-labelledby="keyboard-help-title" hidden>
+        <div class="keyboard-help-header">
+            <h2 id="keyboard-help-title">Keyboard shortcuts</h2>
+            <button id="btn-keyboard-help-close" type="button" aria-label="Close keyboard shortcuts">×</button>
+        </div>
+        <ul>
+            <li><kbd>W</kbd> / <kbd>PageUp</kbd>: Next panorama</li>
+            <li><kbd>S</kbd> / <kbd>PageDown</kbd>: Previous panorama</li>
+            <li><kbd>←</kbd> / <kbd>→</kbd> / <kbd>A</kbd> / <kbd>D</kbd>: Turn</li>
+            <li><kbd>↑</kbd> / <kbd>↓</kbd>: Tilt</li>
+            <li><kbd>+</kbd> / <kbd>=</kbd> / <kbd>-</kbd>: Smooth zoom; <kbd>0</kbd>: Reset zoom</li>
+            <li><kbd>Space</kbd>: Autopilot; <kbd>Home</kbd> / <kbd>End</kbd>: Start / end</li>
+            <li><kbd>N</kbd>: Ambient sound; <kbd>H</kbd>: HD / 8K; <kbd>L</kbd>: Toggle Scenic Look-Around (Sway)</li>
+            <li><kbd>M</kbd>: Route map; <kbd>F</kbd>: Fullscreen; <kbd>C</kbd>: Compare years</li>
+            <li><kbd>K</kbd> or <kbd>?</kbd> or unshifted <kbd>/</kbd>: Toggle this help</li>
+        </ul>
+    </aside>
+    <span id="compare-message" class="hud-element compare-message" role="status" aria-live="polite" hidden></span>
+
+    <div id="panorama"></div>
+    <div id="transition-overlay" aria-hidden="true"></div>
+
+    <!-- ডানপাশের স্ক্রলযোগ্য স্টেপ মিনিম্যাপ -->
+    <div id="step-minimap" class="hud-element"><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div><div class="step-tick"></div></div>
+
+    <!-- নিচের বাম পাশে অফলাইন রুট মিনিম্যাপ -->
+    <aside id="route-map" class="hud-element" aria-label="Interactive route map" aria-hidden="false" title="Press M to hide or show">
+        <div class="route-map-header">
+            <span>Route map</span>
+            <button id="route-map-collapse" type="button" aria-expanded="true" aria-label="Collapse route map">−</button>
+        </div>
+        <canvas id="route-map-canvas" width="180" height="130" tabindex="0" aria-label="Tour route; click to jump to the nearest panorama"></canvas>
+        <div class="route-map-legend" aria-hidden="true">
+            <span><i class="start"></i>Start</span>
+            <span><i class="current"></i>Current</span>
+            <span><i class="end"></i>End</span>
+        </div>
+    </aside>
+
+    <!-- নিচের ড্রাইভিং ও অটোপাইলট কন্ট্রোল বার -->
+    <div id="nav-controls" class="hud-element">
+        <button id="btn-prev" title="Previous panorama (S / PageDown); jump to start (Home)">&#9664; Back</button>
+        <button id="btn-autopilot" class="auto-btn" title="Play or pause autopilot (Spacebar)">&#9654; Autopilot</button>
+        <select id="speed-select" title="Autopilot Speed">
+            <option value="4000">Slow (4s)</option>
+            <option value="2500" selected>Normal (2.5s)</option>
+            <option value="1500">Fast (1.5s)</option>
+        </select>
+        <button id="btn-sway" type="button" aria-pressed="false" title="Scenic Look-Around / Sway (L)">Sway</button>
+        <button id="route-map-toggle" type="button" aria-pressed="true" title="Show or hide route map (M)">Map</button>
+        <button id="btn-sound" type="button" aria-pressed="false" title="Toggle ambient sound (N)">🔇 Sound</button>
+        <button id="btn-next" title="Next panorama (W / PageUp); jump to end (End)">Forward &#9654;</button>
+    </div>
+    <span id="sound-message" class="hud-element sound-message" role="status" aria-live="polite">Ambient sound on</span>
+    <span id="sway-message" class="hud-element sound-message sway-message" role="status" aria-live="polite" hidden></span>
+
+    
+</body>
+</html>
