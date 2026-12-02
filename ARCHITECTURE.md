@@ -1,18 +1,18 @@
-# StreetView Studio v4.0.0 — Current System Architecture
+# StreetView Studio v4.1.0 — Current System Architecture
 **Author / Creator:** Md Sayeem Sheikh  
 **AI Co-Architect:** Google Gemini  
-**Current Version:** `v4.0.0` (Stable Release)
+**Current Version:** `v4.1.0`
 
 ---
 
 ## 1. System Overview
-**StreetView Studio** is an offline-first, portable desktop web application built with Python's standard library (`ThreadingHTTPServer`), `streetlevel`, and `Pannellum v2.5.6`. It archives historical Google Street View 360° equirectangular panoramas at the configured Zoom 3/4/5 tier (default Zoom 5, ~13K where offered) along road paths and renders them in a zero-internet, browser-based virtual driving viewer.
+**StreetView Studio** is an offline-first, portable desktop web application built with Python's standard library (`ThreadingHTTPServer`), `streetlevel==0.13.0`, and `Pannellum v2.5.6`. It archives historical Google Street View 360° equirectangular panoramas at the configured Zoom 3/4/5 tier (default Zoom 5, up to 13K/16K depending on panorama availability) along road paths and renders them in a zero-internet, browser-based virtual driving viewer.
 
 ## 2. Directory Structure & File Responsibilities
 ```text
 StreetView_Studio/                  # Portable project root (safe to move or rename)
 ├── .gitignore                      # Excludes local archives, generated files, and user data
-├── ARCHITECTURE.md                 # Implemented v4.0.0 architecture and API reference
+├── ARCHITECTURE.md                 # Implemented v4.1.0 architecture and API reference
 ├── BUILD_SPEC.md                   # Detailed implementation cards, invariants, and verification notes
 ├── LICENSE                         # MIT License
 ├── Launch_Studio.bat               # Windows source launcher; opens the server-selected local URL
@@ -22,34 +22,40 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 ├── USER_GUIDE.md                   # End-user setup and usage manual in Bengali
 ├── build_exe.bat                   # Installs PyInstaller if needed and builds the Windows executable
 ├── config.json                     # Persistent app defaults and user settings
+├── catalog_core.py                 # Offline catalog validation, synchronization, import/export, and locking
+├── control_core.py                 # Platform-independent run-mode and native-window logic
+├── control_window.py               # Optional native desktop control window (tkinter is imported lazily)
 ├── download_one.py                 # Validates, retries, and atomically saves a panorama image
 ├── helpers.py                      # Shared validation, Street View metadata, timeout, and atomic-write helpers
+├── instance_probe.py               # Detects a running local Studio server via /api/ping
 ├── inventory.py                    # Builds historical-capture availability and coverage reports
 ├── jobs.py                         # Background-job state, lock, and cancellation coordination
 ├── match_core.py                   # Ordered, distance-aware historical capture matching
+├── place_update.py                 # Saved-place routes and add-new-years support
+├── request_utils.py                # Bounded and validated JSON request-body parsing
+├── requirements.txt                # Pinned streetlevel and desktop downloader dependencies
 ├── server.py                       # Local threaded HTTP server, REST API, and archive workers
+├── termux_start.sh                 # Starts the viewer-only server in Termux
+├── tour_removal.py                 # Confirmed staged removal and startup cleanup
+├── ui_bridge.py                    # Thread-safe bridge between HTTP requests and Tk UI
+├── version_info.py                 # Application and streetlevel version reporting
 ├── view_copy.py                    # Creates reduced-width viewer copies while preserving metadata
 ├── docs/
-│   └── reference_code/             # Reference modules, patches, diagnostics, and unittest suite
-│       ├── download_one.py, helpers.py, inventory.py, jobs.py, match_core.py, view_copy.py
-│       │                            # Reference copies of archive and matching modules
-│       ├── render_tours.js, renderer_core.js
-│       │                            # Viewer reference renderer and prototype core
-│       ├── trace_report.py          # Route-trace diagnostics reference
-│       ├── safety_v1.patch          # Earlier request/path-safety implementation reference
-│       ├── viewer_v1.patch          # Earlier viewer-smoothness implementation reference
-│       ├── test_helpers.py, test_jobs_download.py
-│       │                            # Shared-helper and background-download tests
-│       ├── test_match_core.py, test_trace_inventory.py
-│       │                            # Historical matching, inventory, and trace tests
-│       ├── test_history_download.py, test_history_tours.py
-│       │                            # Historical archive creation, resume, and tour tests
-│       └── test_server_depth.py, test_verify_tour.py
-│                                    # Depth-sidecar and read-only tour verification tests
+│   ├── BUILD_SPEC_v4.1.md            # v4.1.0 implementation cards and verification checklist
+│   ├── TERMUX.md                     # Android viewer-only setup and device limits
+│   └── reference_code/              # Superseded reference modules, patches, and diagnostics
+│       └── README.md                 # Notes that live tests were migrated to tests/
+├── tests/                            # Live unittest suite for backend, API, and v4.1.0 modules
 ├── studio/                         # Local dashboard and offline viewer assets
 │   ├── index.html                  # Dashboard forms, scan results, tour library, and settings
+│   ├── actions_menu.js             # Accessible ⋯ actions menu and mobile bottom sheet
 │   ├── logo.png                    # Dashboard branding image
 │   ├── pannellum.js / pannellum.css # Vendored offline Pannellum 2.5.6 viewer engine
+│   ├── search_core.js              # Instant library search, including Bengali-digit normalization
+│   ├── typed_confirm.js            # Typed confirmation dialog for destructive actions
+│   ├── ui_state.js                 # Saved-tour library group and collapse state
+│   ├── v41_ui.css                  # v4.1 dashboard components and responsive layout
+│   ├── mobile_viewer.css           # Mobile viewer layout and fullscreen controls
 │   ├── style.css                   # Dashboard layout, glass UI, and background slideshow styles
 │   ├── studio.js                   # Dashboard API client, scan/map UI, job status, and settings
 │   ├── viewer.html                 # Standalone local tour viewer page
@@ -58,6 +64,7 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 │   ├── audio/                      # User-managed ambient audio tracks; empty by default
 │   └── backgrounds/                # Dashboard slideshow images, validated before display
 └── tours/                          # User-managed archives (ignored by Git)
+    ├── catalog.json                # Local metadata catalog; on-disk/offloaded state is derived
     └── <Tour_Name>/                # One direct-child folder per tour or capture year
         ├── tour_data.json          # Ordered panorama list; legacy fields remain compatible
         ├── tour_info.json          # Optional historical archive plan and capture-year metadata
@@ -72,13 +79,13 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 3. **Zero Hardcoded Paths:** In source mode, backend paths resolve relative to `os.path.abspath(__file__)`; in a PyInstaller build, bundled frontend assets resolve from `sys._MEIPASS/studio` while persistent `config.json` and the default `tours/` directory resolve beside the executable.
 
 ## 4. Environment & Critical Fixes (DO NOT REGRESS)
-1. **Windows `streetlevel` Installation:** Standard `pip install streetlevel` fails on Windows due to C++ compiler requirements for `pyfrpc`. Always document/use:
-   `$env:PYFRPC_NOEXT="1"; pip install streetlevel`
+1. **Windows `streetlevel` Installation:** Install the pinned `streetlevel==0.13.0` version and declared desktop dependencies from `requirements.txt`. Set the no-extension flag for `pyfrpc` on Windows:
+   `$env:PYFRPC_NOEXT="1"; python -m pip install -r requirements.txt`
 2. **Smart Local Port Selection:** The server tries `127.0.0.1:8080` first and only advances to the next port when the address is already in use. `Launch_Studio.bat` asks the server to open the browser after binding, so it uses the selected port rather than assuming 8080.
 3. **Suppressed Pannellum Loading Box:** `.pnlm-load-box { display: none !important; }` in `viewer.css` prevents black loading box flashes during transitions.
 4. **Validated Background Slideshow:** `studio.js` encodes image URLs (`encodeURI`) and validates each image via `Image.onload` before adding to the rotation to prevent black screen frames on corrupt/unsupported formats.
 
-## 5. Implemented v4.0.0 Backend REST API (`server.py`)
+## 5. Implemented v4.1.0 Backend REST API (`server.py`)
 - `GET /api/config` & `POST /api/config`: Reads or atomically saves `config.json`. Missing config is created at server startup with default tours path, slideshow interval, Zen timeout, and panorama zoom.
 - `GET /api/browse-folder`: Opens the native Windows folder picker with `tkinter.filedialog.askdirectory()` and returns the selected tours directory or a cancelled response.
 - `GET /api/tours`: Scans the configured Tours Directory for valid `tour_data.json` or a readable `tour_info.json` plan, calculates total MB size recursively with `os.walk`, and returns start/end GPS coordinates. It reports `capture_year`, `place_name`, and `state` from `tour_info.json`; an in-progress plan with no saved images is still listed so it can be resumed, and folders with invalid tour JSON remain listed for verification.
@@ -92,7 +99,8 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 - `GET /api/config` creates a missing configuration with the default panorama quality set to Zoom 5; an existing `config.json` value is retained, including a saved Zoom 3 or 4.
 - **Tour request safety:** API requests validate the local `Host` and `Origin`; POST bodies require JSON except multipart audio uploads. Tour operations resolve names to direct children of the configured tours directory, and decoded static paths are containment-checked before serving.
 - **Job manager:** `POST /api/download`, `/api/extend`, and `/api/prepend` reserve one background job with `jobs.start_job(kind, tour_name, work)`. Each job resolves its tour folder once and reads `tour_data.json` inside the worker. A concurrent job receives 409.
-- **Threaded requests and folder safety:** `ThreadingHTTPServer` keeps status and UI requests responsive during route tracing/downloads. `jobs.JOB_LOCK` serializes job starts with trim, rename, delete, and Tours Directory changes; the native folder picker has its own lock.
+- **Threaded requests and folder safety:** `ThreadingHTTPServer` keeps status and UI requests responsive during route tracing/downloads. `jobs.JOB_LOCK` serializes job starts with trim, rename, removal, and Tours Directory changes. When an operation needs both locks, it acquires **`jobs.JOB_LOCK` → `catalog_core.CATALOG_LOCK`**; the reverse order is forbidden. Read-only catalog access may take `CATALOG_LOCK` alone.
+- **Offline catalog:** `<TOURS_DIR>/catalog.json` stores validated tour metadata and offload history, not tour images or `tour_data.json`. The catalog is atomically saved and backed up to `catalog.json.bak`. Whether an entry is on disk or offloaded is **derived at read time** by comparing its key with existing tour folders; it is not stored as authoritative state. Sync only updates catalog metadata and never removes tours or entries. A damaged catalog is left untouched until the user explicitly repairs it by moving it aside.
 - **Request logging:** `StudioHandler.log_message()` suppresses routine HTTP request logs, including periodic `/api/status` polling.
 - **Atomic archive pipeline:** Metadata lookups share a `TimeoutSession` with a 20-second request timeout. Before downloading, the worker estimates image bytes from each panorama's largest offered tier and requires that estimate plus a 10% safety margin to fit in `shutil.disk_usage(TOURS_DIR).free`. Each master is downloaded at its largest offered tier (Zoom 5 when available) with JPEG quality 95, writes a `.part.jpg`, retries up to three times, verifies a full decode and the expected dimensions, then atomically replaces the final image. Existing images count as complete only after the same validation. After the first one or two saved images, their measured file sizes update the estimate for remaining images. `tour_data.json` is written through a flushed/fsynced temporary file and atomic replace, and entries are added only after the image is in place. A failed current-imagery download stops the job to preserve route continuity; a tour marked with `capture_year` records that position as failed and continues.
 - **Panorama metadata archive:** Each accepted image gets an atomic `meta/pano_NNN.json` sidecar from `pano_record`, including capture date, image sizes, angles, links, source fields, and JSON-serializable address when available. Tour entries keep the legacy fields unchanged and add optional date, pitch/roll, width/height, and planned `route_index` for year tours. Trim removes the matching sidecar when present. The viewer continues to open legacy tours that have neither `meta/` nor optional fields.
@@ -104,7 +112,7 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 - `POST /api/history/download` consumes a cached scan result and starts one cancellable `history_download` job for the requested years. Each year gets a direct-child `<place>__<year>` folder, an atomic `tour_info.json` plan keyed by panorama ID, capture year, and route index, route-indexed master images, metadata/depth sidecars, and optional viewing copies. Each saved panorama atomically updates the ordered `tour_data.json` and plan status; a capture whose returned date belongs to another year is skipped. Progress includes per-year counters and completed folder names so the dashboard refreshes the library and offers an Open in Viewer action.
 - Existing year folders return HTTP 409 with their names and resumability. The dashboard can resume an incomplete saved plan, select another archive name, or explicitly choose Redo (Backup Old); redo moves the old folder to a timestamped sibling backup and never deletes it.
 - `POST /api/history/resume {name}` starts a `history_resume` job from the tour's persisted `tour_info.json`, with no dependency on an in-memory scan cache, so it remains usable after an app restart. The worker retries every non-done plan item and revalidates done images through `download_one`; valid existing images return `skipped` without re-downloading, while metadata, depth, viewing-copy references, and ordered tour entries are repaired. Trimmed items stay trimmed, source `None` is counted as unavailable, and lookup/download errors remain failed.
-- Verification reference tests cover healthy read-only reports, image/metadata issues, and background API scheduling in `docs/reference_code/test_verify_tour.py`.
+- Live verification tests cover healthy read-only reports, image/metadata issues, and background API scheduling in `tests/test_verify_tour.py`.
 - The worker checks estimated selected-year space with a 10% margin before creating or backing up any year folder. Resume validates the saved route, tuple identity, and canonical filenames; completed archives are not resumed or overwritten.
 - **Historical matching:** `match_core.py` preserves order along the route, uses each capture and route position at most once, matches within 12 m, maximizes coverage before distance/month preference, lists alternates, and reports gaps over 30 m. Historical capture coordinates are retained; old panorama links are not used.
 - **Scan estimate tier:** `POST /api/scan` estimates from the configured Zoom 3/4/5 image tier's actual width × height. General and historical download workers use the same configured tier, clamped to the largest tier each panorama offers.
@@ -117,9 +125,15 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 - **Dashboard Job Status:** Polls `GET /api/status`; displays green `Engine Ready`, orange `Downloading...` during background work, and red `Server Offline` when the status endpoint is unreachable. The progress panel has a Cancel button, shows done/unavailable/failed/skipped/remaining counts, and keeps the final success, cancellation, or error visible after the job ends.
 - `POST /api/trim`: Removes a `first` or `last` panorama entry and its on-disk image plus matching `meta/`, `depth/`, and `view/` sidecars from a tour under `jobs.JOB_LOCK`. For a year-specific tour, it also recalculates `positions_covered`, adds the removed route index to `missing_route_indices`, marks the corresponding plan item `trimmed`, sets `trimmed: true`, and changes the archive state to `incomplete`. Resume preserves trimmed plan items instead of downloading them again. `POST /api/trim-last` remains as a backward-compatible alias for trimming the last image. Both refuse to trim a tour with only one image and reject trimming while a background operation is active.
 - **Dashboard Trim Flow:** The `Trim (-)` card action opens a start/end choice modal. Selecting an endpoint requires an explicit irreversible-deletion `confirm(...)` before the `/api/trim` request is sent.
-- `POST /api/rename` & `POST /api/delete`: Renames or deletes tour folders inside `tours/`.
+- `POST /api/rename`: Renames a tour folder and updates its catalog key when possible.
+- `POST /api/tour/remove`: Requires the exact `DELETE TOUR` confirmation. `offload` records the tour in the catalog before removing its folder; `delete` removes both the folder and catalog entry. `POST /api/catalog/remove` removes only an offloaded catalog entry and never deletes a folder.
+- `POST /api/delete`: Retired unsafe endpoint; always returns HTTP 410 and directs clients to `/api/tour/remove`.
+- `POST /api/catalog/sync`, `/api/catalog/repair`, `/api/catalog/import`, `/api/catalog/note`: Synchronize on-disk metadata, move a damaged catalog aside, merge a validated import while keeping local entries, and update an offload backup note.
+- `GET /api/catalog/export`: Downloads the current catalog JSON; `GET /api/tours` returns on-disk tours plus derived offloaded entries and catalog status.
+- `GET /api/ping`: Returns the application identifier and version for local instance detection.
+- `GET /api/place-route?name=...`: Resolves a saved route from tour metadata or catalog data for the Update / Check New Years flow.
 
-## 6. Implemented v4.0.0 Viewer Engine (`studio/viewer.js`)
+## 6. Implemented v4.1.0 Viewer Engine (`studio/viewer.js`)
 - **Compass-Locked Camera:** Preserves real-world compass bearing (`worldCompassBearing = (oldHeadingDeg + currentYaw) % 360`) across scene switches.
 - **Horizon Correction:** Pannellum's GPano XMP correction remains enabled by default. `?noxmp=1` disables it for visual comparison; the owner confirmed the corrected default gives the right horizon.
 - **Resolution Toggle:** The viewer uses `view_file` when available; the HUD's HD button reloads with `?hd=1` to use full-resolution masters. Tours without viewing-copy metadata display a disabled `HD (Master)` indicator; tours with copies display `HD` in viewing-copy mode and `HD ✓ (Master)` in master mode. Legacy tours continue to load their master images.
@@ -147,3 +161,13 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 - The server starts at port 8080 and scans upward for an available port only when a port is already in use. It reports the selected URL; frozen builds and `Launch_Studio.bat` open that exact URL in a background thread after binding.
 - When frozen, the server serves frontend resources from PyInstaller's `_MEIPASS` extraction directory and stores `config.json` and default `tours/` beside `StreetViewStudio.exe`.
 - Normal `python server.py` execution prints the selected URL without opening a browser.
+- Frozen Windows builds use the native control window by default; `--window` explicitly requests it, while `--headless` or `STUDIO_HEADLESS=1` forces terminal mode. For source runs, `python server.py` is headless unless `--window` is supplied. `--headless` takes precedence over `--window`.
+- `--viewer-only` (or `STUDIO_VIEWER_ONLY=1`) disables every POST operation with HTTP 403 while leaving tour/viewer GET requests available; it requires only the Python standard library and is the supported Termux viewing mode.
+- Startup probes `127.0.0.1` ports 8080–8089 with `GET /api/ping`; if a StreetView Studio instance is already running, a second launch reuses it instead of starting another server.
+- Frozen or no-console runs write stdout and stderr to `studio.log` next to the app (rotating a log larger than 1 MB to `studio.log.1`). Routine HTTP polling logs are suppressed.
+
+## 8. v4.1.0 Library and Mobile Behavior
+- The dashboard's `⋯` menu exposes **Trim (−)**, **Offload / Remove from Disk (Keep in Catalog)**, and **Delete Permanently (Disk + Catalog)**. Offload and permanent deletion require the exact `DELETE TOUR` phrase; catalog-only removal applies to an offloaded entry.
+- `catalog.json` lives inside the configured Tours Directory. The UI can export/import it; import validates and merges records, preserving local entries. The saved-tour search is immediate and normalizes Bengali digits alongside ASCII digits.
+- **Update / Check New Years** retrieves the saved route from `/api/place-route` (tour metadata or catalog), scans for new captures, and will not overwrite a year already on disk or recorded as offloaded.
+- In the viewer, while fullscreen on a touch device, double-tapping the upper half advances one panorama; double-tapping the lower half goes back one panorama.

@@ -1,56 +1,78 @@
-# StreetView Studio v4.0.0 — পূর্ণাঙ্গ ব্যবহারবিধি
-**Developed by: Md Sayeem Sheikh**
+# StreetView Studio v4.1.0 — পূর্ণাঙ্গ ব্যবহারবিধি
+**প্রস্তুত করেছেন: Md Sayeem Sheikh**
 
-## ১. নতুন কম্পিউটারে Source Code সেটআপ (শুধু Source চালাতে চাইলে)
-১. Source Code চালাতে পিসিতে **Python** ইনস্টল থাকতে হবে (ইনস্টল করার সময় **"Add python.exe to PATH"** বক্সে টিক দিতে হবে)। Standalone `.exe` চালাতে Python লাগবে না।
-২. টার্মিনাল বা PowerShell খুলে নিচের কমান্ডটি দিয়ে `streetlevel` লাইব্রেরি ইনস্টল করতে হবে:
-   `$env:PYFRPC_NOEXT="1"; pip install streetlevel`
-*(নোট: পুরনো পিসিতে আগে থেকেই করা থাকলে আর কিছু করতে হবে না)*।
+## ১. নতুন কম্পিউটারে Source Code সেটআপ
+১. Source চালাতে **Python 3.8 বা নতুন সংস্করণ** ইনস্টল করো এবং ইনস্টল করার সময় **Add python.exe to PATH** নির্বাচন করো। Standalone Windows `.exe` চালাতে Python লাগে না।
+২. প্রজেক্ট ফোল্ডারে PowerShell খুলে dependency ইনস্টল করো। `requirements.txt`-এ `streetlevel==0.13.0`-সহ ডেস্কটপ ডাউনলোডারের লাইব্রেরিগুলো আছে:
+   ```powershell
+   $env:PYFRPC_NOEXT="1"; python -m pip install -r requirements.txt
+   ```
+৩. Android Termux-এ শুধু আগে থেকে থাকা ট্যুর দেখার জন্য Python Standard Library-ই যথেষ্ট; Android-এ downloader dependency ইনস্টল করার দরকার নেই। সেটআপের জন্য §১০ দেখো।
 
-## ২. অ্যাপ চালু ও বন্ধ করার নিয়ম
-- **Standalone চালু করা:** `StreetViewStudio.exe`-তে ডাবল-ক্লিক করো; সার্ভার চালু হলে ব্রাউজার নিজে থেকেই খুলবে।
-- **Source চালু করা:** `Launch_Studio.bat` ফাইলটিতে ডাবল-ক্লিক করো। সার্ভার পোর্ট 8080 ব্যবহার করবে; সেটি ব্যস্ত থাকলে পরের ফ্রি পোর্ট নেবে এবং সেই ঠিকানায় ব্রাউজার খুলবে।
-- **বন্ধ করা:** কাজ শেষে পেছনে খোলা কালো CMD/টার্মিনাল উইন্ডোটি কেটে দিলেই সার্ভার বন্ধ হয়ে যাবে।
+## ২. অ্যাপ চালু ও বন্ধ করা
+- **Windows standalone:** `StreetViewStudio.exe`-তে ডাবল-ক্লিক করো। অ্যাপটি native control window দেখাবে এবং ড্যাশবোর্ড খুলবে।
+- **Windows source, control window-সহ:** প্রজেক্ট ফোল্ডারে PowerShell/CMD খুলে `python server.py --window` চালাও।
+- **Terminal/headless mode:** `Launch_Studio.bat` চালাও, অথবা `python server.py --headless` ব্যবহার করো। পোর্ট 8080 ব্যস্ত থাকলে অন্য পোর্ট নেওয়া হবে এবং নির্বাচিত ঠিকানাটি দেখানো হবে।
+- Native control window-এ **Open in Browser** দিয়ে ড্যাশবোর্ড খোলা যায়। **Quit** চাপলে সার্ভার বন্ধ হয়; ডাউনলোড চললে আগে নিশ্চিতকরণ চাওয়া হয়। চলমান অ্যাপ আবার চালালে নতুন সার্ভার না খুলে আগের লোকাল instance খোঁজা হয়।
+- বন্ধ করতে control window-এ **Quit** চাপো, অথবা terminal mode-এ **Ctrl+C** দাও।
 
-## ৩. Python ছাড়া Standalone Windows অ্যাপ
-- ডেভেলপমেন্ট কম্পিউটারে Python থাকলে প্রজেক্ট ফোল্ডারের `build_exe.bat` চালাও। PyInstaller না থাকলে স্ক্রিপ্টটি সেটি ইনস্টল করার চেষ্টা করবে।
-- সফল হলে `dist/StreetViewStudio.exe` তৈরি হবে। এই `.exe`-তে ডাবল-ক্লিক করলে সার্ভার চালু হয়ে ব্রাউজার খুলবে; ব্যবহারকারীর `config.json` ও ডিফল্ট `tours/` ডেটা `.exe`-এর পাশেই থাকবে।
-- অন্য Windows PC-তে চালাতে Python লাগবে না। `StreetViewStudio.exe` এবং তার পাশের `config.json`/`tours/` একই ফোল্ডারে রাখো; ট্যুর ডেটা স্থানান্তরের জন্য `tours/` ফোল্ডারটি কপি করো।
+## ৩. Python ছাড়া Standalone Windows অ্যাপ তৈরি
+- Python থাকা Windows কম্পিউটারে `build_exe.bat` চালাও। PyInstaller না থাকলে স্ক্রিপ্টটি ইনস্টল করার চেষ্টা করবে।
+- সফল হলে `dist/StreetViewStudio.exe` তৈরি হবে। `.exe` এবং এর পাশের `config.json`/`tours/` একই ফোল্ডারে রাখো। অন্য PC-তে চালাতে Python লাগবে না।
+- Standalone app-এ native control window ডিফল্ট। Source-এ `--window` দিয়ে সেটি চালু করা যায়; `--headless` দিলে terminal mode-ই ব্যবহৃত হবে।
 
-## ৪. ব্যাকগ্রাউন্ড ও লোগো কাস্টমাইজেশন
-- **লোগো:** `studio/logo.png` ফাইলটি বদলে যেকোনো গোল লোগো রাখলে সেটাই উপরে দেখাবে।
-- **ডাইনামিক ব্যাকগ্রাউন্ড:** `studio/backgrounds/` ফোল্ডারের ভেতরে **যেকোনো নামে** তোমার পছন্দের ছবি (`.jpg` বা `.png`) কপি করে রাখলে ড্যাশবোর্ডের ব্যাকগ্রাউন্ডে সেগুলো অটোমেটিক স্লাইডশো হতে থাকবে। ফোল্ডারটি খালি রাখলে তোমার সেভ করা ট্যুরের ছবিগুলো দেখাবে।
+## ৪. ব্যাকগ্রাউন্ড ও লোগো কাস্টমাইজ
+- **লোগো:** `studio/logo.png` বদলে নিজের লোগো রাখো।
+- **ডাইনামিক ব্যাকগ্রাউন্ড:** `studio/backgrounds/` ফোল্ডারে `.jpg`, `.png` বা সমর্থিত ছবি রাখলে সেগুলো স্লাইডশো হবে। ফোল্ডার খালি থাকলে সেভ করা ট্যুরের ছবি ব্যবহার হতে পারে।
 
-## ৫. নতুন রাস্তার ভিউ ডাউনলোড করা
-১. Google Maps-এ স্ট্রিট ভিউ চালু করে **শুরুর জায়গার URL** এবং **শেষের জায়গার URL** কপি করো।
-২. ড্যাশবোর্ডে নাম লিখে **1. Scan & Estimate Path** বাটনে ক্লিক করো।
-   - *টিপস:* স্ক্যান করার পর যত সংখ্যা দেখাবে, তার সাথে **+১** যোগ করে বসালে একদম শেষ বিন্দুর ছবিটিও নামবে।
-৩. **2. Start Download** চাপলে ফুল অরিজিনাল হাই-রেজোলিউশনে (13K) ছবিগুলো নামতে থাকবে।
+## ৫. নতুন রাস্তার ভিউ স্ক্যান ও ডাউনলোড
+১. Google Maps Street View থেকে রাস্তার **শুরুর URL** ও **শেষের URL** কপি করো। চাইলে মাঝের Via Point-ও যোগ করা যায়।
+২. ড্যাশবোর্ডে ট্যুরের নাম দিয়ে **Scan & Check Historical Years** চাপো। স্ক্যান পথের শুরু ও শেষসহ পাওয়া panorama গুনে দেখায়—শেষের panorama যোগ করতে আলাদা করে **+১** করার প্রয়োজন নেই।
+৩. বর্তমান imagery নামাতে **Download Current Imagery** ব্যবহার করো। ঐতিহাসিক capture পাওয়া গেলে বছর নির্বাচন করে **Download Selected Years** চাপো।
+৪. Zoom 5 হলো সর্বোচ্চ মানের পছন্দ; তবে প্রতিটি panorama-তে Google-এর দেওয়া সর্বোচ্চ tier পর্যন্তই নামানো যায়। Zoom 5 সাধারণত 13K/16K পর্যন্ত হতে পারে, যদি panorama-তে সেই resolution থাকে। Zoom 4 প্রায় 6K এবং Zoom 3 প্রায় 3K; কম tier-এ জায়গা কম লাগে।
 
-## ৬. সেভ করা ট্যুর ম্যানেজমেন্ট ও ভুল ছবি ডিলিট করা
-- **Extend (+):** কোনো রাস্তার শেষ মাথা থেকে আরও সামনে বাড়াতে চাইলে **Extend (+)** চাপো। সামনে মোড় থাকলে যেদিকে যেতে চাও সেই দিকের গুগল ম্যাপস লিংক **Target End Link** বক্সে দিয়ে দেবে।
-- **ভুল করে নামা শেষের ছবি ডিলিট করা:** যদি কোনো ট্যুরে ভুল করে শেষের ১টি ছবি বেশি নেমে যায়, তবে `tours/<Tour_Name>/` ফোল্ডার থেকে শেষ ছবিটি (`pano_076.jpg`) ডিলিট করবে এবং `tour_data.json` ফাইলটি খুলে একদম নিচের ওই ছবির `{ ... }` অংশটি (তার আগের কমা `,` সহ) মুছে সেভ করবে।
+## ৬. ট্যুর লাইব্রেরি, `⋯` মেনু ও Catalog
+- লাইব্রেরির search box-এ জায়গার নাম, বছর, route note বা backup note লিখলে সঙ্গে সঙ্গে ফলাফল ফিল্টার হয়। বাংলা অঙ্ক ও ইংরেজি অঙ্ক—দুইভাবেই বছর খুঁজতে পারো। Place group সংকুচিত/খোলা যায়।
+- প্রতিটি tour card-এর **⋯** মেনুতে **Trim (−)**, **Offload / Remove from Disk (Keep in Catalog)** এবং **Delete Permanently (Disk + Catalog)** আছে।
+- **Trim (−):** ট্যুরের শুরু বা শেষের একটি panorama স্থায়ীভাবে বাদ দেয়; নিশ্চিত না হলে Cancel করো। অন্তত একটি panorama সবসময় রাখতে হবে। `tour_data.json` বা ছবি হাতে edit/delete কোরো না।
+- **Offload:** এই কম্পিউটার থেকে tour folder সরিয়ে দেয়, কিন্তু তার পরিচিতি `tours/catalog.json`-এ রেখে দেয়। Offload করার আগে tour folder অন্য disk বা cloud-এ কপি করে রাখো। চাইলে dialog-এ backup-এর অবস্থান লিখে রাখতে পারো।
+- **Delete Permanently:** ট্যুরের disk folder ও catalog record—দুটিই মুছে দেয়; এটি ফেরানো যাবে না।
+- Offload ও Delete Permanently করতে dialog-এ হুবহু **`DELETE TOUR`** লিখে নিশ্চিত করতে হয়। Offloaded tour-এর জন্য **Remove from Catalog** শুধু catalog entry সরায়; কোনো folder মুছে না।
+- হাতে tour folder অন্য জায়গায় সরালে catalog record থাকতে পারে। Export/Import দিয়ে catalog স্থানান্তর বা পুনরুদ্ধার করো; ট্যুরের `tour_data.json`-এর schema বা contents হাতে বদলানোর দরকার নেই।
 
-## ৭. সিনেমাটিক ভিউয়ার শর্টকাট
-- **W / PageUp:** রাস্তা ধরে সামনে, পরের প্যানোরামায় যাওয়া
-- **S / PageDown:** রাস্তা ধরে পেছনে, আগের প্যানোরামায় যাওয়া
-- **A / D অথবা Left / Right Arrow:** ক্যামেরার দৃষ্টি বামে / ডানে ঘোরানো
-- **Up / Down Arrow:** ক্যামেরা ওপরের দিকে / নিচের দিকে কাত করা
-- **Home / End:** প্রথম / শেষ প্যানোরামায় যাওয়া
-- **Space:** Autopilot চালু বা বন্ধ করা
-- **F:** Fullscreen চালু বা বন্ধ করা
-- **+ / = / NumpadAdd:** মসৃণভাবে জুম ইন করা
-- **- / NumpadSubtract:** মসৃণভাবে জুম আউট করা
-- **0:** জুম ১০০°-এ ফিরিয়ে আনা
-- **M:** রুটের mini-map দেখানো / লুকানো
-- **N:** Ambient sound চালু / বন্ধ করা
-- **H:** HD / 8K master view বদলানো
-- **L:** Scenic Look-Around (Sway) চালু / বন্ধ করা; ক্যামেরার Sway চলবে Autopilot-এ
-- **C:** অন্য বছরের ট্যুর থাকলে Year Comparison চালু / বন্ধ করা
-- **K / unshifted `/` / `?`:** Keyboard Shortcuts সাহায্যটি খোলা / বন্ধ করা
-- **Escape:** Keyboard Shortcuts সাহায্যটি বন্ধ করা
-- **ক্লিন স্ক্রিনশট:** মাউস ও কিবোর্ড ৫ সেকেন্ড না নাড়ালে স্ক্রিনের সব বাটন অদৃশ্য হয়ে যাবে—তখন একদম পরিষ্কার স্ক্রিনশট নিতে পারবে।
+## ৭. Update / Check New Years এবং Catalog Export/Import
+- Historical tour card-এর **⋯ → Update / Check New Years** চাপলে সেভ করা route ব্যবহার করে নতুন capture year খোঁজে। Start, Via, End আবার লিখতে হয় না।
+- ইতিমধ্যে disk-এ থাকা বা offloaded বছর নতুন করে ডাউনলোডে নেওয়া যায় না; এতে পুরোনো archive overwrite হওয়ার ঝুঁকি থাকে না।
+- **Export catalog**-এ ক্লিক করে `catalog.json`-এর JSON backup নামাও। অন্য Tours Directory-তে **Import catalog…** দিয়ে JSON ফাইলটি বেছে নাও। Import যাচাই করে record-গুলো merge করে; destination-এর local entries অক্ষত থাকে।
+- `catalog.json` সাধারণত Tours Directory-র ভেতরে থাকে। On-disk/offloaded অবস্থা catalog-এ স্থায়ী সত্য হিসেবে লেখা হয় না: folder আছে কি না দেখে অ্যাপ অবস্থা নির্ধারণ করে। Folder আবার কপি করে ফিরিয়ে আনলে tour স্বয়ংক্রিয়ভাবে on-disk হিসেবে দেখা যায়।
+- Catalog damaged সতর্কতা এলে অ্যাপ সেটি নীরবে overwrite করে না। Catalog panel-এর **Repair catalog** সেটিকে আলাদা নামে সরিয়ে রাখে; এরপর আবার sync/export/import করতে পারো।
 
-## ৮. ক্লাউড ব্যাকআপ রাখার নিয়ম
-- **শুধু সফটওয়্যার ইঞ্জিন ব্যাকআপ:** `Launch_Studio.bat`, `server.py` এবং `studio/` ফোল্ডারটি জিপ করে রাখলেই মূল সফটওয়্যার ব্যাকআপ হয়ে যাবে।
-- **ট্যুর ব্যাকআপ:** `tours/` ফোল্ডারের ভেতরের প্রতিটি রাস্তার ফোল্ডার আলাদাভাবে জিপ করে ক্লাউডে রাখতে পারো।
+## ৮. Viewer শর্টকাট
+- **W / PageUp:** পরের panorama-তে সামনে যাওয়া
+- **S / PageDown:** আগের panorama-তে পেছনে যাওয়া
+- **A / D অথবা Left / Right Arrow:** ক্যামেরা বামে / ডানে ঘোরানো
+- **Up / Down Arrow:** ক্যামেরা ওপর / নিচে কাত করা
+- **Home / End:** প্রথম / শেষ panorama
+- **Space:** Autopilot চালু / বন্ধ
+- **F:** Fullscreen চালু / বন্ধ
+- **+ / = / NumpadAdd:** জুম ইন; **- / NumpadSubtract:** জুম আউট; **0:** ১০০°-এ ফেরত
+- **M:** Route mini-map দেখানো / লুকানো
+- **N:** Ambient sound চালু / বন্ধ
+- **H:** HD / 8K viewing-copy ও master view বদলানো (যেখানে viewing copy আছে)
+- **L:** Scenic Look-Around (Sway) চালু / বন্ধ
+- **C:** অন্য capture year থাকলে Year Comparison
+- **K / `/` / `?`:** shortcut সহায়িকা খোলা / বন্ধ; **Escape:** সহায়িকা বন্ধ
+- **Fullscreen ফোনে:** panorama-এর ওপরের অর্ধে দ্রুত দুইবার tap করলে সামনে, নিচের অর্ধে দ্রুত দুইবার tap করলে পেছনে যায়।
+- **পরিষ্কার screenshot:** ৫ সেকেন্ড কোনো input না দিলে HUD লুকিয়ে যায়।
+
+## ৯. ব্যাকআপ ও নিরাপদে সংরক্ষণ
+- সফটওয়্যার ব্যাকআপে `server.py`, `studio/`, launcher এবং প্রয়োজনীয় project files রাখো।
+- ট্যুর ব্যাকআপে tour folder-সহ `tour_data.json`, ছবি ও sidecar-গুলো কপি করো। শুধু catalog export ছবি বা tour folder-এর বিকল্প নয়।
+- Offload করার আগে folder-এর সম্পূর্ণ কপি cloud/অন্য disk-এ যাচাই করে রাখো। Offload স্থানীয় folder মুছে দেয়; catalog-এ রাখা backup note-টি কেবল স্মারক।
+
+## ১০. Android Termux-এ Viewer-only ব্যবহার
+- Termux-এ `pkg install python` চালাও। অ্যাপ ফাইল ও tour folder ফোনে কপি করো; `config.json`-এ `tours_directory` সঠিক tour folder-এ নির্দেশ করাও।
+- অ্যাপ ফোল্ডারে গিয়ে `python server.py --viewer-only` চালাও; চাইলে `bash termux_start.sh` ব্যবহার করো। Chrome-এ terminal-এ দেখানো `http://localhost:...` ঠিকানাটি খোলো।
+- Viewer-only mode-এ tour দেখা যায়, কিন্তু সব POST/change request বন্ধ থাকে। Downloader বা Windows control window এখানে চালু হয় না।
+- দীর্ঘক্ষণ দেখার সময় `termux-wake-lock` ব্যবহার করতে পারো। কাজ শেষে terminal-এ **Ctrl+C** দাও এবং চাইলে `termux-wake-unlock` চালাও। বিস্তারিত সীমাবদ্ধতা [`docs/TERMUX.md`](docs/TERMUX.md)-এ আছে।
+- ফোনের GPU/browser-এর texture limit অনুযায়ী সর্বোচ্চ resolution কমে যেতে পারে; তাই 13K/16K panorama-ও কিছু ফোনে কম detail-এ দেখাতে পারে, তবে tour চলবে।
