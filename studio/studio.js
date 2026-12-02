@@ -1137,6 +1137,7 @@ async function loadTours() {
         const tours = Array.isArray(data.tours) ? data.tours : [];
         const offloaded = Array.isArray(data.offloaded) ? data.offloaded : [];
         const catalog = data.catalog || { state: 'missing', count: 0, dirty: false };
+        await settingsReadyPromise;
         savedToursOnDisk = tours;
         savedToursOffloaded = offloaded;
         renderCatalogTools(catalog, offloaded);
@@ -1309,6 +1310,7 @@ async function setupDynamicBackground(tours) {
 }
 
 function renderTours(tours, offloaded = []) {
+    const readOnly = document.body.classList.contains('read-only');
     const items = [
         ...tours.map(tour => ({ ...tour, offloaded: false })),
         ...offloaded.map(entry => ({ ...entry, name: entry.key, offloaded: true }))
@@ -1375,12 +1377,16 @@ function renderTours(tours, offloaded = []) {
                     `${placeGroup.label} (${placeGroup.count} years)`
                 );
                 heading.type = 'button';
-                const updateButton = el('button', 'btn secondary small', 'Update');
-                updateButton.type = 'button';
-                updateButton.title = 'Update / Check New Years for this place';
-                updateButton.addEventListener('click', () => checkNewYears(t));
+                if (!readOnly) {
+                    const updateButton = el('button', 'btn secondary small', 'Update');
+                    updateButton.type = 'button';
+                    updateButton.title = 'Update / Check New Years for this place';
+                    updateButton.addEventListener('click', () => checkNewYears(t));
+                    groupHeader.append(heading, updateButton);
+                } else {
+                    groupHeader.appendChild(heading);
+                }
                 const cards = el('div', 'tour-place-grid');
-                groupHeader.append(heading, updateButton);
                 group.append(groupHeader, cards);
                 toursList.appendChild(group);
                 UiState.makeCollapsible(
@@ -1422,6 +1428,12 @@ function renderTours(tours, offloaded = []) {
             item.appendChild(el('strong', '', String(value)));
             stats.appendChild(item);
         });
+        if (Number.isInteger(t.zoom_level)) {
+            stats.appendChild(el('span', 'tour-quality-indicator', `Z${t.zoom_level}`));
+        }
+        if (t.has_view_copies === true || t.view_copies_complete === true) {
+            stats.appendChild(el('span', 'tour-copy-indicator', '8K Copy ✓'));
+        }
         if (!isOffloaded && t.end_lat != null && t.end_lon != null) {
             const link = el('a', '', 'View End Point on Map ↗');
             link.href = `https://www.google.com/maps/@${Number(t.end_lat)},${Number(t.end_lon)},3a,75y,0h,90t/data=!3m6!1e1!3m4!1s!2e0!7i16384!8i8192`;
@@ -1448,7 +1460,7 @@ function renderTours(tours, offloaded = []) {
             actions.appendChild(node);
             return node;
         };
-        if (!isOffloaded && (
+        if (!readOnly && !isOffloaded && (
             (Object.prototype.hasOwnProperty.call(t, 'state') && t.state !== 'complete') ||
             (verification && verification.resumable)
         )) {
@@ -1459,10 +1471,12 @@ function renderTours(tours, offloaded = []) {
             );
             resumeButton.disabled = activeJob;
         }
-        const moreButton = el('button', 'btn small secondary actions-more', '⋯');
-        moreButton.type = 'button';
-        moreButton.setAttribute('aria-label', `More actions for ${fallbackName}`);
-        actions.appendChild(moreButton);
+        const moreButton = readOnly ? null : el('button', 'btn small secondary actions-more', '⋯');
+        if (moreButton) {
+            moreButton.type = 'button';
+            moreButton.setAttribute('aria-label', `More actions for ${fallbackName}`);
+            actions.appendChild(moreButton);
+        }
         if (isOffloaded) {
             const viewerButton = button('Open Viewer', 'primary', () => {});
             viewerButton.disabled = true;
@@ -1470,7 +1484,9 @@ function renderTours(tours, offloaded = []) {
         } else {
             button('Open Viewer', 'primary', () => openViewer(t.name));
         }
-        attachActionsMenu(moreButton, () => buildMenuItems(t, activeJob, moreButton));
+        if (moreButton) {
+            attachActionsMenu(moreButton, () => buildMenuItems(t, activeJob, moreButton));
+        }
 
         card.append(meta, actions);
         if (verification) {

@@ -1,0 +1,6 @@
+# Desktop downloader dependencies. Viewer-only mode uses Python's standard library.
+streetlevel==0.13.0
+Pillow
+requests
+numpy
+pyexiv2

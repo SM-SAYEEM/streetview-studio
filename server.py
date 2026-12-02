@@ -37,6 +37,8 @@ import instance_probe
 import request_utils
 import version_info
 
+READ_ONLY = ("--viewer-only" in sys.argv) or (os.environ.get("STUDIO_VIEWER_ONLY") == "1")
+
 try:
     from PIL import Image
     from streetlevel import streetview
@@ -95,6 +97,8 @@ def job_is_active():
         return jobs.job_status["active"]
 
 def setup_log_file():
+    if READ_ONLY:
+        return
     if sys.stdout is None or sys.stderr is None or getattr(sys, "frozen", False):
         log_path = os.path.join(BASE_DIR, "studio.log")
         if os.path.exists(log_path) and os.path.getsize(log_path) > 1024 * 1024:
@@ -115,7 +119,7 @@ def load_config():
                         config[key] = stored[key]
         except (json.JSONDecodeError, OSError):
             pass
-    else:
+    elif not READ_ONLY:
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2)
 
@@ -137,8 +141,9 @@ def load_config():
 CONFIG = load_config()
 TOURS_DIR = resolve_tours_directory(CONFIG["tours_directory"])
 
-os.makedirs(STUDIO_DIR, exist_ok=True)
-os.makedirs(TOURS_DIR, exist_ok=True)
+if not READ_ONLY:
+    os.makedirs(STUDIO_DIR, exist_ok=True)
+    os.makedirs(TOURS_DIR, exist_ok=True)
 
 def catalog_status():
     with catalog_core.CATALOG_LOCK:
@@ -2431,6 +2436,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/ping":
             self.send_json(instance_probe.ping_payload(version_info.APP_VERSION))
         elif parsed.path == "/api/browse-folder":
+            if READ_ONLY:
+                return self.send_json({
+                    "ok": False,
+                    "error": "Viewer-only mode: changes are disabled.",
+                    "code": "read_only"
+                }, 403)
             if FOLDER_PICKER is not None:
                 try:
                     with FOLDER_PICKER_LOCK:
@@ -2473,6 +2484,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 "ok": True,
                 "config": config,
                 "capabilities": {
+                    "read_only": bool(READ_ONLY),
                     "folder_picker": bool(
                         FOLDER_PICKER or importlib.util.find_spec("tkinter") is not None
                     )
@@ -2642,6 +2654,15 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     has_view_copies, needs_view_copies = False, False
                 size_bytes = tour_folder_size_bytes(t_path)
                 route = tour_info.get("route", [])
+                quality = tour_info.get("quality")
+                zoom_level = quality.get("zoom") if isinstance(quality, dict) else None
+                if not isinstance(zoom_level, int) or isinstance(zoom_level, bool):
+                    first_entry = data[0] if data else None
+                    width = first_entry.get("width") if isinstance(first_entry, dict) else None
+                    if isinstance(width, (int, float)) and not isinstance(width, bool) and width > 0:
+                        zoom_level = 5 if width >= 12000 else 4 if width >= 6000 else 3
+                    else:
+                        zoom_level = None
                 start = data[0] if data else (
                     route[0] if isinstance(route, list) and route
                     else tour_info.get("start", {})
@@ -2659,7 +2680,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     "end_lat": end.get("lat") if isinstance(end, dict) else None,
                     "end_lon": end.get("lon") if isinstance(end, dict) else None,
                     "has_view_copies": has_view_copies,
-                    "needs_view_copies": needs_view_copies
+                    "needs_view_copies": needs_view_copies,
+                    "zoom_level": zoom_level
                 }
                 for field in ("capture_year", "place_name", "state"):
                     if field in tour_info:
@@ -2709,9 +2731,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.send_json(status)
         elif parsed.path == "/api/backgrounds":
             bg_dir = os.path.join(STUDIO_DIR, "backgrounds")
-            os.makedirs(bg_dir, exist_ok=True)
             exts = (".jpg", ".jpeg", ".png", ".webp")
-            files = [f"/backgrounds/{fn}" for fn in sorted(os.listdir(bg_dir)) if fn.lower().endswith(exts)]
+            files = (
+                [f"/backgrounds/{fn}" for fn in sorted(os.listdir(bg_dir)) if fn.lower().endswith(exts)]
+                if os.path.isdir(bg_dir) else []
+            )
             self.send_json({"images": files})
         elif parsed.path == "/api/audio":
             audio_files = list_audio_files()
@@ -2730,6 +2754,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         if not self.request_allowed():
             return self.send_error(403)
+        if READ_ONLY:
+            return self.send_json({
+                "ok": False,
+                "error": "Viewer-only mode: changes are disabled.",
+                "code": "read_only"
+            }, 403)
         if parsed.path != "/api/upload-audio" and not self.headers.get("Content-Type", "").startswith("application/json"):
             return self.send_json({"ok": False, "error": "JSON requests only."}, 415)
         if parsed.path == "/api/upload-audio":
@@ -3562,6 +3592,8 @@ def create_http_server():
     raise OSError(f"No available localhost port from {PORT} through 65535.")
 
 def sweep_deleting_startup():
+    if READ_ONLY:
+        return []
     leftovers = tour_removal.sweep_deleting(TOURS_DIR)
     if leftovers:
         LOGGER.warning(
@@ -3573,6 +3605,8 @@ def sweep_deleting_startup():
 def main(argv):
     mode = control_core.pick_run_mode(getattr(sys, "frozen", False), argv, os.environ)
     setup_log_file()
+    if READ_ONLY:
+        print("Viewer-only mode active")
 
     port = instance_probe.find_running_instance(range(PORT, PORT + 10))
     if port:
@@ -3580,12 +3614,8 @@ def main(argv):
             webbrowser.open(f"http://localhost:{port}")
         return
 
-    leftovers = tour_removal.sweep_deleting(TOURS_DIR)
-    if leftovers:
-        LOGGER.warning(
-            "Tour deletion cleanup left these folders for a later startup: %s",
-            ", ".join(leftovers)
-        )
+    if not READ_ONLY:
+        sweep_deleting_startup()
     server = create_http_server()
     port = server.server_address[1]
     print(f"StreetView Studio v{version_info.APP_VERSION} running at http://localhost:{port}")

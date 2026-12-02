@@ -28,6 +28,7 @@
 .section-toggle::before { content: '\25BE'; transition: transform 0.15s; }
 .section-toggle.is-collapsed::before { transform: rotate(-90deg); }
 [hidden] { display: none !important; }
+a.btn { text-decoration: none; }
 
 .typed-confirm { display: flex; flex-direction: column; gap: 12px; }
 .typed-confirm-line { color: #cbd5e1; font-size: 14px; overflow-wrap: anywhere; }
@@ -42,6 +43,29 @@
     border-radius: 8px; border: 1px solid var(--border); background: #0c0e14; color: var(--text); }
 .library-count { color: var(--muted); font-size: 12px; }
 .tour-item.is-offloaded { opacity: 0.85; border-style: dashed; }
+.tour-quality-indicator, .tour-copy-indicator {
+    display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 10px; font-size: 11px;
+}
+.tour-quality-indicator { color: #cbd5e1; background: rgba(148, 163, 184, 0.14); }
+.tour-copy-indicator { color: #86efac; background: rgba(16, 185, 129, 0.1); }
+
+body.read-only .container > section.card:first-of-type,
+body.read-only #btn-settings,
+body.read-only #extend-modal,
+body.read-only #trim-modal,
+body.read-only #settings-modal,
+body.read-only .actions-more,
+body.read-only .actions-menu,
+body.read-only .tour-place-header > .btn,
+body.read-only .tour-actions .btn:not(.primary),
+body.read-only #catalog-status,
+body.read-only #catalog-import-button,
+body.read-only #catalog-import-file,
+body.read-only #catalog-import-result,
+body.read-only #catalog-damaged-warning {
+    display: none !important;
+}
+
 @media (max-width: 520px) {
     .tour-place-group { padding: 10px; }
     .tour-item { padding: 12px; min-height: 0; }

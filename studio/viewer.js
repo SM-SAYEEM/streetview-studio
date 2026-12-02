@@ -66,6 +66,55 @@ const swayPeriodMs = 12000;
 
 setupRouteMap();
 setupSoundscape();
+setupFullscreenDoubleTapNavigation();
+
+function setupFullscreenDoubleTapNavigation() {
+    const panorama = document.getElementById('panorama');
+    let touchStart = null;
+    let previousTapAt = 0;
+
+    const isHudTarget = target => target instanceof Element && Boolean(
+        target.closest('.hud-element, button, input, select, textarea, a, [role="dialog"], .pnlm-controls-container')
+    );
+
+    panorama.addEventListener('touchstart', event => {
+        if (event.touches.length !== 1 || isHudTarget(event.target)) {
+            touchStart = null;
+            return;
+        }
+        const touch = event.touches[0];
+        touchStart = { x: touch.clientX, y: touch.clientY };
+    }, { passive: true });
+
+    panorama.addEventListener('touchend', event => {
+        const start = touchStart;
+        const touch = event.changedTouches[0];
+        touchStart = null;
+        if (!document.fullscreenElement || !start || !touch || isHudTarget(event.target)) {
+            previousTapAt = 0;
+            return;
+        }
+        if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) >= 24) {
+            previousTapAt = 0;
+            return;
+        }
+
+        const now = performance.now();
+        if (previousTapAt && now - previousTapAt <= 300) {
+            previousTapAt = 0;
+            event.preventDefault();
+            stopAutopilot();
+            goToStep(currentIndex + (touch.clientY < window.innerHeight / 2 ? 1 : -1));
+        } else {
+            previousTapAt = now;
+        }
+    }, { passive: false });
+
+    panorama.addEventListener('touchcancel', () => {
+        touchStart = null;
+        previousTapAt = 0;
+    }, { passive: true });
+}
 
 if (!tourName) {
     document.getElementById('tour-title').innerText = "No tour selected";
