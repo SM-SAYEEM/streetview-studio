@@ -45,6 +45,32 @@ class ControlCoreTests(unittest.TestCase):
         thread.join(2)
         self.assertFalse(thread.is_alive())
 
+    def test_headless_environment_suppresses_browser_for_existing_instance(self):
+        with mock.patch.object(
+            server.instance_probe, "find_running_instance", return_value=8080
+        ), mock.patch.object(server, "setup_log_file"), mock.patch.object(
+            server.webbrowser, "open"
+        ) as open_browser, mock.patch.dict(os.environ, {"STUDIO_HEADLESS": "1"}):
+            server.main([])
+        open_browser.assert_not_called()
+
+    def test_headless_environment_suppresses_frozen_startup_browser(self):
+        running_server = mock.Mock()
+        running_server.server_address = ("127.0.0.1", 8080)
+        running_server.serve_forever.side_effect = KeyboardInterrupt
+
+        with mock.patch.object(
+            server.instance_probe, "find_running_instance", return_value=None
+        ), mock.patch.object(server, "setup_log_file"), mock.patch.object(
+            server, "create_http_server", return_value=running_server
+        ), mock.patch.object(server, "sweep_deleting_startup"), mock.patch.object(
+            server.sys, "frozen", True, create=True
+        ), mock.patch.object(server.threading, "Thread") as thread, mock.patch.dict(
+            os.environ, {"STUDIO_HEADLESS": "1"}
+        ):
+            server.main([])
+        thread.assert_not_called()
+
 
 class BridgeTests(unittest.TestCase):
     def test_runs_on_pump_thread_and_propagates_errors(self):
@@ -124,6 +150,24 @@ def make_fake_tk(script):
             state["buttons"][text] = command
 
     class Tk:
+        def update_idletasks(self):
+            state["updated_idletasks"] = True
+
+        def winfo_screenwidth(self):
+            return 1920
+
+        def winfo_screenheight(self):
+            return 1080
+
+        def winfo_width(self):
+            return 600
+
+        def winfo_height(self):
+            return 300
+
+        def geometry(self, value):
+            state["geometry"] = value
+
         def title(self, title):
             state["title"] = title
 
@@ -192,6 +236,8 @@ class ControlWindowSmokeTests(unittest.TestCase):
     def test_start_opens_browser_and_quit_stops_server(self):
         state, events = self.run_window(lambda state: state["buttons"]["Quit"]())
         self.assertEqual(events["opened"], ["http://localhost:8080"])
+        self.assertTrue(state["updated_idletasks"])
+        self.assertEqual(state["geometry"], "+660+390")
         self.assertEqual(events["stopped"], 1)
         self.assertEqual(events["cancel"], 0)
         self.assertTrue(state["destroyed"])

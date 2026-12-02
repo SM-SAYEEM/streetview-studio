@@ -3603,6 +3603,10 @@ def sweep_deleting_startup():
     return leftovers
 
 def main(argv):
+    headless_requested = (
+        "--headless" in (argv or [])
+        or os.environ.get("STUDIO_HEADLESS") == "1"
+    )
     mode = control_core.pick_run_mode(getattr(sys, "frozen", False), argv, os.environ)
     setup_log_file()
     if READ_ONLY:
@@ -3610,7 +3614,7 @@ def main(argv):
 
     port = instance_probe.find_running_instance(range(PORT, PORT + 10))
     if port:
-        if "--headless" not in argv:
+        if not headless_requested:
             webbrowser.open(f"http://localhost:{port}")
         return
 
@@ -3639,7 +3643,10 @@ def main(argv):
                     time.sleep(3600)
             return
 
-    if getattr(sys, "frozen", False) or os.environ.get("STUDIO_OPEN_BROWSER") == "1":
+    if not headless_requested and (
+        getattr(sys, "frozen", False)
+        or os.environ.get("STUDIO_OPEN_BROWSER") == "1"
+    ):
         threading.Thread(
             target=webbrowser.open,
             args=(f"http://localhost:{port}",),

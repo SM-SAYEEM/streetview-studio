@@ -46,6 +46,10 @@ def run_control_window(server, port, tours_dir, job_active, request_cancel, on_r
     tk.Button(buttons, text="Open in Browser", command=open_browser, width=16).pack(side="left", padx=(0, 8))
     tk.Button(buttons, text="Quit", command=quit_app, width=10).pack(side="right")
     root.protocol("WM_DELETE_WINDOW", quit_app)           # the X button == Quit (never leave a hidden server running)
+    root.update_idletasks()
+    x = max(0, (root.winfo_screenwidth() - root.winfo_width()) // 2)
+    y = max(0, (root.winfo_screenheight() - root.winfo_height()) // 2)
+    root.geometry(f"+{x}+{y}")
 
     bridge = UiBridge(root.after)                          # root.after(ms, fn) is exactly the schedule signature
     bridge.pump()

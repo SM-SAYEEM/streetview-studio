@@ -606,7 +606,7 @@ Recommendation: build X1 and X2 first, test them with one real family phone, the
 
 ## 13. Card Z1 — Docs and final verification (last)
 
-**Files:** `README.md`, `USER_GUIDE.md`, `ARCHITECTURE.md`, `docs/BUILD_SPEC.md` (reference), `CHANGELOG` (if present).
+**Files:** `README.md`, `USER_GUIDE.md`, `ARCHITECTURE.md`, `docs/BUILD_SPEC_v4.0.md` (reference), `CHANGELOG` (if present).
 **Do (only after every card you shipped is merged and tested):**
 1. `ARCHITECTURE.md`: new modules (`catalog_core`, `tour_removal`, `place_update`, `version_info`, `request_utils`, `instance_probe`, `control_core`, `control_window`, `ui_bridge`), the lock order `JOB_LOCK → CATALOG_LOCK`, the catalog file and its derived-state rule, the endpoint table of §5.3, the run modes.
 2. `USER_GUIDE.md` (plain language, owner-facing): the `⋯` menu, search, collapsing, **Offload vs Delete Permanently vs Remove from Catalog** with the `DELETE TOUR` rule and "copy your folder to the cloud *before* offloading", Update / Check New Years, catalog Export/Import, Windows control window, Termux viewer-only, phone viewing tips.

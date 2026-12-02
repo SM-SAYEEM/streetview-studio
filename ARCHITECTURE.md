@@ -13,7 +13,6 @@
 StreetView_Studio/                  # Portable project root (safe to move or rename)
 ├── .gitignore                      # Excludes local archives, generated files, and user data
 ├── ARCHITECTURE.md                 # Implemented v4.1.0 architecture and API reference
-├── BUILD_SPEC.md                   # Detailed implementation cards, invariants, and verification notes
 ├── LICENSE                         # MIT License
 ├── Launch_Studio.bat               # Windows source launcher; opens the server-selected local URL
 ├── README.md                       # Public overview, features, and setup instructions
@@ -41,10 +40,11 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 ├── version_info.py                 # Application and streetlevel version reporting
 ├── view_copy.py                    # Creates reduced-width viewer copies while preserving metadata
 ├── docs/
-│   ├── BUILD_SPEC_v4.1.md            # v4.1.0 implementation cards and verification checklist
-│   ├── TERMUX.md                     # Android viewer-only setup and device limits
+│   ├── BUILD_SPEC_v4.0.md           # v4.0 implementation cards and verification notes
+│   ├── BUILD_SPEC_v4.1.md           # v4.1.0 implementation cards and verification checklist
+│   ├── TERMUX.md                    # Android viewer-only setup and device limits
 │   └── reference_code/              # Superseded reference modules, patches, and diagnostics
-│       └── README.md                 # Notes that live tests were migrated to tests/
+│       └── README.md                # Notes that live tests were migrated to tests/
 ├── tests/                            # Live unittest suite for backend, API, and v4.1.0 modules
 ├── studio/                         # Local dashboard and offline viewer assets
 │   ├── index.html                  # Dashboard forms, scan results, tour library, and settings
