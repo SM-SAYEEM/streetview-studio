@@ -1,0 +1,88 @@
+/* Card W3. Load AFTER viewer.css:  <link rel="stylesheet" href="viewer.css"><link rel="stylesheet" href="mobile_viewer.css">
+ * Measured problem on v4-dev: #nav-controls is 680px wide, so at <=680px Back/Forward go off-screen.
+ * Layout rules use WIDTH (so narrow desktop windows are fixed too); size rules use (pointer: coarse).
+ * Desktop (>720px wide, tall) is intentionally untouched. */
+
+/* ---------- 1. Narrow screens (portrait phones, small windows): two-row control bar ---------- */
+@media (max-width: 720px) {
+    #top-hud {
+        top: calc(8px + env(safe-area-inset-top));
+        max-width: calc(100vw - 16px);
+        padding: 6px 12px;
+        gap: 6px 8px;
+    }
+    .title-tag { flex: 1 1 100%; text-align: center; overflow-wrap: anywhere; }
+    #top-hud .divider, .year-compare-control > span { display: none; }   /* select keeps its aria-label */
+
+    #nav-controls {
+        left: 8px; right: 8px;
+        transform: none;
+        bottom: calc(10px + env(safe-area-inset-bottom));
+        display: grid;
+        grid-template-columns: repeat(12, minmax(0, 1fr));
+        gap: 6px;
+        padding: 8px;
+        border-radius: 22px;
+    }
+    #nav-controls button, #nav-controls #btn-sway, #nav-controls #btn-sound, #speed-select {
+        min-width: 0; width: 100%; min-height: 44px; padding: 8px 4px;
+        font-size: 13px; text-align: center; border-radius: 16px;
+    }
+    #speed-select { padding: 8px 2px; text-overflow: ellipsis; }
+    #btn-prev      { order: 1; grid-column: span 4; }
+    #btn-autopilot { order: 2; grid-column: span 4; }
+    #btn-next      { order: 3; grid-column: span 4; }
+    #speed-select  { order: 4; grid-column: span 5; }
+    #btn-sway      { order: 5; grid-column: span 2; }
+    #route-map-toggle { order: 6; grid-column: span 2; }
+    #btn-sound     { order: 7; grid-column: span 3; }
+
+    /* everything that floats above the bar moves up by the bar's new height (~120px) */
+    #route-map { left: 8px; bottom: calc(132px + env(safe-area-inset-bottom)); width: 176px; }
+    #route-map-canvas { width: 158px; height: 114px; }
+    .sound-message { bottom: calc(132px + env(safe-area-inset-bottom)); max-width: calc(100vw - 16px); z-index: 1300; }
+    .sway-message  { bottom: calc(176px + env(safe-area-inset-bottom)); }
+    #step-minimap { right: 8px; max-height: min(240px, 40vh); }
+    .keyboard-help { top: calc(8px + env(safe-area-inset-top)); right: 8px; max-height: calc(100vh - 16px); overflow-y: auto; }
+}
+
+/* ---------- 2. Short screens (phones held sideways): one compact row, panels moved off the bar ---------- */
+@media (max-height: 480px) and (min-width: 721px) {
+    #top-hud { top: calc(6px + env(safe-area-inset-top)); flex-wrap: nowrap; max-width: calc(100vw - 16px); }
+    #step-counter { white-space: nowrap; }
+    .title-tag { flex: 0 1 auto; min-width: 0; max-width: 34vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #top-hud .divider, .year-compare-control > span { display: none; }
+    #nav-controls { bottom: calc(8px + env(safe-area-inset-bottom)); gap: 6px; padding: 5px 8px; }
+    #nav-controls button, #nav-controls #btn-sway, #nav-controls #btn-sound, #speed-select { padding: 6px 12px; }
+    #nav-controls #btn-sound { min-width: 0; }
+    #route-map { bottom: calc(72px + env(safe-area-inset-bottom)); left: 8px; width: 150px; padding: 6px; }
+    #route-map-canvas { width: 136px; height: 88px; }
+    .sound-message { bottom: calc(72px + env(safe-area-inset-bottom)); }
+    .sway-message  { bottom: calc(110px + env(safe-area-inset-bottom)); }
+    #step-minimap { top: 76px; transform: none; max-height: calc(100vh - 170px); right: 8px; }
+}
+@media (max-height: 480px) and (max-width: 720px) {   /* tiny landscape windows: keep the two-row bar but shrink panels */
+    #route-map { display: none; }                          /* the Map button still toggles state; panel simply has no room */
+    #step-minimap { top: 56px; transform: none; max-height: calc(100vh - 190px); }
+}
+
+/* very narrow phones (320px class): give the 44px targets a little more room */
+@media (max-width: 340px) {
+    #nav-controls { left: 6px; right: 6px; padding: 6px; gap: 4px; }
+}
+
+/* ---------- 3. Touch devices: finger-sized targets in the top HUD and bar ---------- */
+@media (pointer: coarse) {
+    #btn-fullscreen, #btn-keyboard-help { width: 40px; height: 40px; font-size: 18px; }
+    #btn-hd, #btn-year-compare { min-height: 40px; padding: 8px 12px; font-size: 13px; }
+    #year-compare-select { min-height: 40px; font-size: 14px; }
+    #btn-keyboard-help-close { min-width: 44px; min-height: 44px; }
+    #route-map-collapse { min-width: 32px; min-height: 32px; }
+    #nav-controls button, #speed-select { min-height: 44px; }
+    .keyboard-help { font-size: 14px; }
+}
+
+/* Respect users who asked for less motion (HUD fade/slide) */
+@media (prefers-reduced-motion: reduce) {
+    .hud-element, #transition-overlay { transition: none !important; }
+}

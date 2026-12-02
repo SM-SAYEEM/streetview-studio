@@ -4,6 +4,7 @@ import json
 import copy
 import math
 import errno
+import importlib.util
 import logging
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import jobs
 import inventory
 import catalog_core
+import control_core
 import place_update
 import tour_removal
 from helpers import (
@@ -68,6 +70,7 @@ BYTES_PER_PIXEL = 0.2085
 DISK_SPACE_SAFETY_FACTOR = 1.1
 MEBIBYTE = 1024 * 1024
 FOLDER_PICKER_LOCK = threading.Lock()
+FOLDER_PICKER = None
 HISTORY_SCAN_TTL_SECONDS = 24 * 60 * 60
 HISTORY_SCAN_RESULTS = {}
 HISTORY_SCAN_LOCK = threading.Lock()
@@ -82,6 +85,23 @@ DEFAULT_CONFIG = {
 def resolve_tours_directory(path_value):
     path_value = str(path_value).strip() or DEFAULT_CONFIG["tours_directory"]
     return path_value if os.path.isabs(path_value) else os.path.abspath(os.path.join(BASE_DIR, path_value))
+
+def set_folder_picker(fn):
+    global FOLDER_PICKER
+    FOLDER_PICKER = fn
+
+def job_is_active():
+    with jobs.JOB_LOCK:
+        return jobs.job_status["active"]
+
+def setup_log_file():
+    if sys.stdout is None or sys.stderr is None or getattr(sys, "frozen", False):
+        log_path = os.path.join(BASE_DIR, "studio.log")
+        if os.path.exists(log_path) and os.path.getsize(log_path) > 1024 * 1024:
+            os.replace(log_path, f"{log_path}.1")
+        log_file = open(log_path, "a", encoding="utf-8", buffering=1)
+        sys.stdout = log_file
+        sys.stderr = log_file
 
 def load_config():
     config = dict(DEFAULT_CONFIG)
@@ -2411,31 +2431,53 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/ping":
             self.send_json(instance_probe.ping_payload(version_info.APP_VERSION))
         elif parsed.path == "/api/browse-folder":
-            try:
-                import tkinter as tk
-                from tkinter import filedialog
-                with FOLDER_PICKER_LOCK:
-                    root = tk.Tk()
-                    try:
-                        root.withdraw()
-                        root.attributes("-topmost", True)
-                        selected = filedialog.askdirectory(
-                            parent=root,
-                            title="Select Tours Directory",
-                            initialdir=TOURS_DIR
-                        )
-                    finally:
-                        root.destroy()
-                if selected:
-                    self.send_json({"ok": True, "path": selected})
-                else:
-                    self.send_json({"ok": False, "cancelled": True})
-            except Exception as e:
-                self.send_json({"ok": False, "error": f"Folder picker unavailable: {str(e)}"}, 500)
+            if FOLDER_PICKER is not None:
+                try:
+                    with FOLDER_PICKER_LOCK:
+                        selected = FOLDER_PICKER(TOURS_DIR)
+                except (TimeoutError, RuntimeError) as error:
+                    return self.send_json({"ok": False, "error": f"Folder picker unavailable: {str(error)}"}, 500)
+            else:
+                try:
+                    import tkinter as tk
+                    from tkinter import filedialog
+                except ImportError:
+                    return self.send_json({
+                        "ok": False,
+                        "error": "A folder dialog is not available here. Type the path instead.",
+                        "code": "picker_unavailable"
+                    }, 501)
+                try:
+                    with FOLDER_PICKER_LOCK:
+                        root = tk.Tk()
+                        try:
+                            root.withdraw()
+                            root.attributes("-topmost", True)
+                            selected = filedialog.askdirectory(
+                                parent=root,
+                                title="Select Tours Directory",
+                                initialdir=TOURS_DIR
+                            )
+                        finally:
+                            root.destroy()
+                except Exception as error:
+                    return self.send_json({"ok": False, "error": f"Folder picker unavailable: {str(error)}"}, 500)
+            if selected:
+                self.send_json({"ok": True, "path": selected})
+            else:
+                self.send_json({"ok": False, "cancelled": True})
         elif parsed.path == "/api/config":
             with jobs.JOB_LOCK:
                 config = dict(CONFIG)
-            self.send_json({"ok": True, "config": config})
+            self.send_json({
+                "ok": True,
+                "config": config,
+                "capabilities": {
+                    "folder_picker": bool(
+                        FOLDER_PICKER or importlib.util.find_spec("tkinter") is not None
+                    )
+                }
+            })
         elif parsed.path == "/api/history/result":
             scan_id = parse_qs(parsed.query).get("scan_id", [""])[0]
             if not scan_id:
@@ -3528,20 +3570,58 @@ def sweep_deleting_startup():
         )
     return leftovers
 
-if __name__ == "__main__":
-    sweep_deleting_startup()
+def main(argv):
+    mode = control_core.pick_run_mode(getattr(sys, "frozen", False), argv, os.environ)
+    setup_log_file()
+
+    port = instance_probe.find_running_instance(range(PORT, PORT + 10))
+    if port:
+        if "--headless" not in argv:
+            webbrowser.open(f"http://localhost:{port}")
+        return
+
+    leftovers = tour_removal.sweep_deleting(TOURS_DIR)
+    if leftovers:
+        LOGGER.warning(
+            "Tour deletion cleanup left these folders for a later startup: %s",
+            ", ".join(leftovers)
+        )
     server = create_http_server()
     port = server.server_address[1]
-    if port != PORT:
-        print(f"Port {PORT} is already in use; using port {port}.")
     print(f"StreetView Studio v{version_info.APP_VERSION} running at http://localhost:{port}")
-    print("Keep this window open while using the Studio. Press Ctrl+C to stop.")
+
+    if mode == "window":
+        try:
+            import control_window
+        except ImportError:
+            mode = "headless"
+        else:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                control_window.run_control_window(
+                    server, port, TOURS_DIR, job_is_active, jobs.CANCEL.set,
+                    on_ready=set_folder_picker
+                )
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                while True:
+                    time.sleep(3600)
+            return
+
     if getattr(sys, "frozen", False) or os.environ.get("STUDIO_OPEN_BROWSER") == "1":
         threading.Thread(
             target=webbrowser.open,
             args=(f"http://localhost:{port}",),
             daemon=True
         ).start()
-    server.serve_forever()
+    print("Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.server_close()
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
 
             

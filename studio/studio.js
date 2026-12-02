@@ -1577,7 +1577,16 @@ function buildMenuItems(t, currentJobActive, moreButton) {
         {
             label: 'Rename',
             onSelect: () => renameTour(t.name)
-        },
+        }
+    );
+    if (t.capture_year != null) {
+        items.push({
+            label: 'Update / Check New Years',
+            separatorBefore: true,
+            onSelect: () => checkNewYears(t)
+        });
+    }
+    items.push(
         {
             label: 'Offload / Remove from Disk (Keep in Catalog)',
             danger: true,
@@ -1590,13 +1599,6 @@ function buildMenuItems(t, currentJobActive, moreButton) {
             onSelect: () => requestRemoval({ ...t, removalAction: 'delete' })
         }
     );
-    if (t.capture_year != null) {
-        items.push({
-            label: 'Update / Check New Years',
-            separatorBefore: true,
-            onSelect: () => checkNewYears(t)
-        });
-    }
     return items;
 }
 
@@ -2024,6 +2026,8 @@ async function loadSettings() {
             document.body.classList.toggle('read-only', readOnly);
             catalogImportButton.hidden = readOnly;
             catalogRepairButton.hidden = readOnly;
+            document.getElementById('btn-browse-folder').hidden =
+                data.capabilities.folder_picker === false;
         }
         applySettingsToModal(data.config);
         bgSlideIntervalMs = data.config.bg_slide_interval_ms;
@@ -2062,6 +2066,10 @@ document.getElementById('btn-browse-folder').addEventListener('click', async () 
     try {
         const res = await fetch('/api/browse-folder');
         const data = await res.json();
+        if (res.status === 501) {
+            alert(data.error || "A folder dialog is not available here. Type the path instead.");
+            return;
+        }
         if (data.ok && data.path) {
             document.getElementById('settings-tours-directory').value = data.path;
         } else if (!data.cancelled) {
