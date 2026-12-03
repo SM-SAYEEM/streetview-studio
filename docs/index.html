@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07110f">
+  <meta name="description" content="Preserve the roads you remember. StreetView Studio archives historical Google Street View panoramas and turns them into offline virtual road trips.">
+  <title>StreetView Studio — Keep the road memories</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #07110f;
+      --panel: rgba(15, 29, 26, .76);
+      --panel-strong: #101f1b;
+      --line: rgba(177, 211, 194, .13);
+      --text: #eef6f0;
+      --muted: #9aada2;
+      --green: #63e6a2;
+      --green-deep: #20b878;
+      --blue: #a4c4ff;
+      --radius: 22px;
+      --max: 1160px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 88px; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(ellipse at 50% -18%, rgba(35, 122, 85, .27), transparent 49%),
+        radial-gradient(ellipse at 100% 38%, rgba(25, 82, 72, .12), transparent 35%),
+        var(--bg);
+      color: var(--text);
+      font: 16px/1.65 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; }
+    button { font: inherit; }
+    .wrap { width: min(var(--max), calc(100% - 48px)); margin-inline: auto; }
+    .topbar {
+      position: sticky;
+      z-index: 5;
+      top: 0;
+      border-bottom: 1px solid rgba(177, 211, 194, .08);
+      background: rgba(7, 17, 15, .78);
+      backdrop-filter: blur(18px);
+    }
+    .nav { min-height: 72px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+    .brand { display: inline-flex; align-items: center; gap: 11px; text-decoration: none; font-weight: 720; letter-spacing: -.025em; }
+    .brand img { width: 34px; height: 34px; border-radius: 10px; }
+    .nav-links { display: flex; align-items: center; gap: 25px; }
+    .nav-links a { color: var(--muted); font-size: .88rem; text-decoration: none; transition: color .2s ease; }
+    .nav-links a:hover { color: var(--text); }
+    .nav-links .nav-github { color: var(--green); }
+
+    .hero { position: relative; padding: 92px 0 76px; overflow: hidden; }
+    .hero::before {
+      content: "";
+      position: absolute;
+      width: 480px;
+      height: 480px;
+      left: 50%;
+      top: 15px;
+      z-index: -1;
+      border-radius: 50%;
+      background: rgba(45, 202, 132, .09);
+      filter: blur(90px);
+      transform: translateX(-50%);
+      pointer-events: none;
+    }
+    .hero-inner { max-width: 860px; margin: 0 auto; text-align: center; }
+    .hero-logo {
+      width: 76px;
+      height: 76px;
+      margin: 0 auto 23px;
+      border: 1px solid rgba(185, 241, 208, .28);
+      border-radius: 24px;
+      box-shadow: 0 14px 52px rgba(37, 192, 119, .2);
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      color: #b7d5c3;
+      font-size: .78rem;
+      font-weight: 680;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    .eyebrow::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 13px var(--green); }
+    h1 { margin: 14px 0 14px; font-size: clamp(2.6rem, 7vw, 5rem); line-height: 1.06; letter-spacing: -.065em; }
+    .version {
+      display: inline-flex;
+      vertical-align: middle;
+      align-items: center;
+      margin-left: 8px;
+      padding: 6px 10px;
+      border: 1px solid rgba(99, 230, 162, .25);
+      border-radius: 999px;
+      background: rgba(49, 158, 103, .12);
+      color: var(--green);
+      font-size: .76rem;
+      font-weight: 700;
+      letter-spacing: .02em;
+    }
+    .hero-copy { max-width: 680px; margin: 0 auto; color: #a9bbb0; font-size: clamp(1.02rem, 2.2vw, 1.2rem); }
+    .hero-copy strong { color: #e6f4ea; font-weight: 600; }
+    .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 30px; }
+    .button {
+      min-height: 48px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      padding: 0 19px;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: rgba(255,255,255,.035);
+      color: var(--text);
+      font-weight: 680;
+      font-size: .91rem;
+      text-decoration: none;
+      transition: transform .2s ease, border-color .2s ease, background .2s ease;
+    }
+    .button:hover { transform: translateY(-2px); border-color: rgba(99, 230, 162, .4); background: rgba(255,255,255,.07); }
+    .button-primary { border-color: transparent; background: linear-gradient(135deg, #72efaa, #32c985); color: #062216; box-shadow: 0 8px 26px rgba(41, 195, 123, .19); }
+    .button-primary:hover { border-color: transparent; background: linear-gradient(135deg, #89f4b8, #42d891); }
+    .button .arrow { font-size: 1.15rem; line-height: 1; }
+    .hero-note { margin: 14px 0 0; color: #73877b; font-size: .81rem; }
+    .hero-visual {
+      position: relative;
+      max-width: 880px;
+      margin: 62px auto 0;
+      padding: 10px;
+      border: 1px solid rgba(171, 224, 192, .2);
+      border-radius: 20px;
+      background: linear-gradient(135deg, rgba(142, 223, 173, .12), rgba(255,255,255,.02));
+      box-shadow: 0 35px 100px rgba(0,0,0,.4), 0 0 85px rgba(37, 173, 113, .09);
+    }
+    .hero-visual img { display: block; width: 100%; max-height: 495px; object-fit: cover; object-position: center; border-radius: 12px; }
+    .visual-tag {
+      position: absolute;
+      right: 24px;
+      bottom: 24px;
+      padding: 8px 12px;
+      border: 1px solid rgba(255,255,255,.16);
+      border-radius: 999px;
+      background: rgba(7,17,15,.74);
+      color: #e1eee5;
+      font-size: .78rem;
+      backdrop-filter: blur(10px);
+    }
+    .visual-tag span { color: var(--green); }
+
+    section { padding: 70px 0; }
+    .section-heading { max-width: 660px; margin: 0 auto 32px; text-align: center; }
+    .section-kicker { color: var(--green); font-size: .75rem; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
+    h2 { margin: 9px 0 10px; font-size: clamp(1.9rem, 4vw, 2.7rem); line-height: 1.15; letter-spacing: -.045em; }
+    .section-heading p { margin: 0; color: var(--muted); }
+    .glass {
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: linear-gradient(145deg, rgba(20, 39, 33, .78), rgba(12, 24, 21, .78));
+      box-shadow: 0 20px 70px rgba(0,0,0,.15);
+      backdrop-filter: blur(16px);
+    }
+    .story { display: grid; grid-template-columns: 1.1fr .9fr; gap: 26px; align-items: stretch; padding: 30px; }
+    .story h2 { margin-top: 13px; font-size: clamp(1.7rem, 3vw, 2.35rem); }
+    .story p { color: #afbeb4; margin: 13px 0 0; }
+    .story p strong { color: #e6f1e9; }
+    .story-quote { align-self: center; padding: 24px; border-left: 2px solid var(--green); border-radius: 0 16px 16px 0; background: rgba(255,255,255,.025); color: #c9ddd0; font-size: 1.08rem; }
+    .story-quote span { display: block; margin-top: 12px; color: #82988a; font-size: .83rem; }
+
+    .feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }
+    .feature {
+      min-height: 210px;
+      padding: 23px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: linear-gradient(145deg, rgba(18, 35, 30, .76), rgba(13, 25, 22, .76));
+      transition: transform .2s ease, border-color .2s ease;
+    }
+    .feature:hover { transform: translateY(-3px); border-color: rgba(99,230,162,.27); }
+    .feature-icon { width: 39px; height: 39px; display: grid; place-items: center; border: 1px solid rgba(99,230,162,.19); border-radius: 12px; background: rgba(62,194,125,.09); color: var(--green); font-size: 1.15rem; }
+    .feature h3 { margin: 17px 0 7px; font-size: 1.02rem; letter-spacing: -.02em; }
+    .feature p { margin: 0; color: var(--muted); font-size: .9rem; }
+    code { padding: .13em .38em; border: 1px solid rgba(255,255,255,.08); border-radius: 5px; background: rgba(255,255,255,.055); color: #c5efd6; font: .9em ui-monospace, SFMono-Regular, Consolas, monospace; }
+
+    .gallery { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; }
+    .shot {
+      display: block;
+      width: 100%;
+      overflow: hidden;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: var(--panel-strong);
+      color: inherit;
+      text-align: left;
+      cursor: zoom-in;
+      transition: transform .2s ease, border-color .2s ease;
+    }
+    .shot:hover { transform: translateY(-3px); border-color: rgba(99,230,162,.38); }
+    .shot img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; background: #111d19; }
+    .shot-caption { display: block; padding: 12px 13px 14px; color: #d7e4dc; font-size: .83rem; font-weight: 620; }
+    .shot-caption small { display: block; margin-top: 2px; color: #71847a; font-size: .72rem; font-weight: 450; }
+
+    .setup-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }
+    .setup-card { padding: 23px; }
+    .setup-card h3 { display: flex; align-items: center; gap: 10px; margin: 0 0 16px; font-size: 1rem; }
+    .setup-card h3 span { color: var(--green); font-size: .78rem; letter-spacing: .08em; }
+    .setup-card ol { margin: 0; padding-left: 19px; color: var(--muted); font-size: .86rem; }
+    .setup-card li { padding: 3px 0 7px 3px; }
+    .setup-card li::marker { color: #69d99d; }
+    .setup-card code { overflow-wrap: anywhere; }
+    .setup-note { margin: 18px 0 0; color: #879b8e; font-size: .82rem; }
+    .prompt-card { margin-top: 18px; padding: 24px; }
+    .prompt-top { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+    .prompt-top h3 { margin: 0; font-size: 1.05rem; }
+    .prompt-top p { margin: 4px 0 0; color: var(--muted); font-size: .86rem; }
+    .prompt-copy { flex: 0 0 auto; border: 1px solid rgba(99,230,162,.27); background: rgba(45,160,100,.1); color: #b9f4d0; cursor: pointer; }
+    .prompt-copy:hover { background: rgba(45,160,100,.19); }
+    .prompt-copy:disabled { opacity: .8; cursor: default; }
+    .prompt-text { margin: 18px 0 0; padding: 16px; border: 1px solid rgba(255,255,255,.065); border-radius: 12px; background: rgba(0,0,0,.17); color: #a7b9ad; font-size: .82rem; }
+
+    .shortcuts { overflow: hidden; }
+    .shortcuts table { width: 100%; border-collapse: collapse; }
+    .shortcuts th, .shortcuts td { padding: 13px 18px; border-bottom: 1px solid rgba(177,211,194,.09); text-align: left; }
+    .shortcuts th { color: #91a599; font-size: .72rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+    .shortcuts td { color: #bdcbc1; font-size: .88rem; }
+    .shortcuts tr:last-child td { border-bottom: 0; }
+    .shortcuts td:first-child { width: 42%; color: var(--green); }
+
+    footer { padding: 30px 0 42px; border-top: 1px solid rgba(177,211,194,.09); }
+    .footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; color: #819389; font-size: .82rem; }
+    .footer-credit { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+    .footer-credit strong { color: #c0d0c5; font-weight: 600; }
+    .footer-inner a { color: #a9cdb6; text-decoration: none; }
+    .footer-inner a:hover { color: var(--green); }
+    .lightbox {
+      position: fixed;
+      z-index: 20;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: rgba(2, 7, 6, .88);
+      backdrop-filter: blur(12px);
+    }
+    .lightbox.is-open { display: flex; }
+    .lightbox-content { position: relative; max-width: min(1200px, 100%); max-height: 100%; text-align: center; }
+    .lightbox img { display: block; max-width: 100%; max-height: calc(100vh - 110px); margin: auto; border: 1px solid rgba(255,255,255,.16); border-radius: 12px; box-shadow: 0 25px 100px #000; }
+    .lightbox-caption { margin: 12px 45px 0; color: #d8e5dc; font-size: .9rem; }
+    .lightbox-close { position: absolute; top: -15px; right: -15px; width: 42px; height: 42px; border: 1px solid rgba(255,255,255,.2); border-radius: 50%; background: #14221d; color: white; font-size: 1.35rem; cursor: pointer; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+    :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+
+    @media (max-width: 900px) {
+      .feature-grid { grid-template-columns: repeat(2, 1fr); }
+      .gallery { grid-template-columns: repeat(2, 1fr); }
+      .story { grid-template-columns: 1fr; }
+      .setup-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 768px) {
+      .wrap { width: min(100% - 32px, var(--max)); }
+      .nav { min-height: 62px; }
+      .nav-links { gap: 14px; }
+      .nav-links a { font-size: .78rem; }
+      .nav-links a:nth-child(1), .nav-links a:nth-child(2) { display: none; }
+      .hero { padding: 65px 0 52px; }
+      .hero-logo { width: 66px; height: 66px; border-radius: 20px; }
+      .hero-visual { margin-top: 42px; padding: 7px; }
+      .hero-visual img { max-height: 340px; }
+      .visual-tag { right: 13px; bottom: 13px; }
+      section { padding: 52px 0; }
+      .story { padding: 23px; }
+      .feature { min-height: 0; padding: 19px; }
+      .setup-card { padding: 20px; }
+      .prompt-card { padding: 20px; }
+      .prompt-top { align-items: flex-start; flex-direction: column; }
+      .shortcuts th, .shortcuts td { padding: 11px 12px; }
+    }
+    @media (max-width: 520px) {
+      .brand { gap: 8px; font-size: .88rem; }
+      .brand img { width: 30px; height: 30px; }
+      .nav-links { gap: 10px; }
+      .nav-links .nav-github { font-size: .74rem; }
+      .hero { padding-top: 54px; }
+      h1 { font-size: clamp(2.35rem, 11vw, 3.3rem); }
+      .version { margin-left: 4px; padding: 5px 8px; font-size: .68rem; }
+      .actions { flex-direction: column; align-items: stretch; }
+      .button { width: 100%; }
+      .feature-grid, .gallery { grid-template-columns: 1fr; }
+      .gallery { gap: 12px; }
+      .shot img { aspect-ratio: 16 / 9; }
+      .story-quote { padding: 18px; font-size: 1rem; }
+      .shortcuts th, .shortcuts td { padding: 10px 9px; font-size: .78rem; }
+      .shortcuts td:first-child { width: 45%; }
+      .footer-inner { align-items: flex-start; flex-direction: column; }
+      .lightbox { padding: 14px; }
+      .lightbox-close { top: -12px; right: -7px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="topbar" aria-label="Main navigation">
+    <div class="wrap nav">
+      <a class="brand" href="#" aria-label="StreetView Studio home">
+        <img src="logo.png" alt="">
+        <span>StreetView Studio</span>
+      </a>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#setup">Setup</a>
+        <a class="nav-github" href="https://github.com/SM-SAYEEM/streetview-studio" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <div class="wrap hero-inner">
+        <img class="hero-logo" src="logo.png" alt="StreetView Studio logo">
+        <div class="eyebrow">Offline 360° road archiver</div>
+        <h1>StreetView Studio <span class="version">v4.1.0</span></h1>
+        <p class="hero-copy">Keep the road memories that matter. <strong>Archive historical Street View panoramas</strong> and revisit your favorite routes in a cinematic, completely offline virtual drive.</p>
+        <div class="actions">
+          <a class="button button-primary" href="https://github.com/SM-SAYEEM/streetview-studio/releases/download/v4.1.0/StreetViewStudio.exe">
+            Download Windows (.exe) <span class="arrow" aria-hidden="true">↓</span>
+          </a>
+          <a class="button" href="https://github.com/SM-SAYEEM/streetview-studio" target="_blank" rel="noopener noreferrer">View on GitHub <span aria-hidden="true">↗</span></a>
+          <a class="button" href="https://github.com/SM-SAYEEM/streetview-studio/blob/main/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">বাংলা গাইড (User Guide) <span aria-hidden="true">↗</span></a>
+        </div>
+        <p class="hero-note">Free &amp; open source <span aria-hidden="true">·</span> Windows, Linux &amp; Android Termux</p>
+        <div class="hero-visual">
+          <img src="screenshots/viewer.png" alt="StreetView Studio's cinematic 360-degree road viewer">
+          <div class="visual-tag"><span>●</span> Your route. Your memories. Offline.</div>
+        </div>
+      </div>
+    </header>
+
+    <section id="story">
+      <div class="wrap">
+        <article class="story glass">
+          <div>
+            <div class="section-kicker">The story behind it</div>
+            <h2>Some roads feel like home.</h2>
+            <p>Google Street View can change, blur, or disappear as roads are rebuilt and privacy requests are processed. With a deep attachment to rural life, I wanted to preserve the earliest <strong>2022 Street View memories of my village roads</strong>—without expensive cameras or paid software.</p>
+            <p>Built with Google Gemini, StreetView Studio turns a road stretch into a lasting, offline virtual road trip.</p>
+          </div>
+          <div class="story-quote">“A way to return to the roads we remember—and keep those memories close, even offline.”<span>Made for village roads, and the stories they hold.</span></div>
+        </article>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="wrap">
+        <div class="section-heading">
+          <div class="section-kicker">Made for preserving places</div>
+          <h2>Everything for the journey</h2>
+          <p>From tracing a route to reliving it, keep the whole experience in one portable studio.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">⌁</div>
+            <h3>Path Scanner</h3>
+            <p>Trace road panoramas between map points, check historical coverage, and estimate storage. Zoom 5 archives the best available image, up to 13K/16K.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">▤</div>
+            <h3>Offline catalog, safely managed</h3>
+            <p>Keep a local <code>catalog.json</code> for your library. Offload or permanently delete with clear, typed <code>DELETE TOUR</code> protection.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">↻</div>
+            <h3>Find new capture years</h3>
+            <p>Update a saved route and check for additional historical Street View years without tracing the road all over again.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">◎</div>
+            <h3>Cinematic 360° viewer</h3>
+            <p>Compass-lock transitions, hands-free Autopilot, 5-second Zen Mode, and year comparison bring every archived road to life.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">▣</div>
+            <h3>Native Windows control window</h3>
+            <p>Launch a lightweight native control window with quick access to the browser-based studio and a simple way to quit.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon" aria-hidden="true">⌂</div>
+            <h3>Android Termux viewer-only</h3>
+            <p>Take existing tours on the go. Run <code>python server.py --viewer-only</code> for a read-only viewer using Python’s standard library.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots">
+      <div class="wrap">
+        <div class="section-heading">
+          <div class="section-kicker">A closer look</div>
+          <h2>Inside the studio</h2>
+          <p>Explore the viewer, route tools, library, and settings. Select any image to zoom in.</p>
+        </div>
+        <div class="gallery">
+          <button class="shot" type="button" data-image="screenshots/viewer.png" data-caption="Cinematic 360° virtual driving viewer">
+            <img src="screenshots/viewer.png" alt="360-degree panorama viewer" loading="lazy">
+            <span class="shot-caption">Virtual driving viewer<small>Compass-locked, immersive road trips</small></span>
+          </button>
+          <button class="shot" type="button" data-image="screenshots/control-window.png" data-caption="Native Windows control window">
+            <img src="screenshots/control-window.png" alt="Native desktop control window" loading="lazy">
+            <span class="shot-caption">Native control window<small>Windows launch and app controls</small></span>
+          </button>
+          <button class="shot" type="button" data-image="screenshots/dashboardUpper.png" data-caption="Dashboard and route scanner">
+            <img src="screenshots/dashboardUpper.png" alt="Dashboard and route scanner" loading="lazy">
+            <span class="shot-caption">Dashboard &amp; route scanner<small>Plan an archive before downloading</small></span>
+          </button>
+          <button class="shot" type="button" data-image="screenshots/dashboardLower.png" data-caption="Saved tours library and offline catalog">
+            <img src="screenshots/dashboardLower.png" alt="Saved tours and offline catalog" loading="lazy">
+            <span class="shot-caption">Saved tours library<small>Browse your offline archive</small></span>
+          </button>
+          <button class="shot" type="button" data-image="screenshots/updateRoute1.png" data-caption="Update a route and check new capture years">
+            <img src="screenshots/updateRoute1.png" alt="Update route and find new years" loading="lazy">
+            <span class="shot-caption">Update &amp; check new years<small>Find fresh historical coverage</small></span>
+          </button>
+          <button class="shot" type="button" data-image="screenshots/updateRoute2.png" data-caption="Historical route map preview">
+            <img src="screenshots/updateRoute2.png" alt="Historical route map preview" loading="lazy">
+            <span class="shot-caption">Historical route preview<small>See route coverage at a glance</small></span>
+          </button>
+          <button class="shot" type="button" data-image="screenshots/updateRoute3.png" data-caption="Tour actions and safe removal options">
+            <img src="screenshots/updateRoute3.png" alt="Tour actions and safe removal options" loading="lazy">
+            <span class="shot-caption">Tour actions &amp; safe removal<small>Your archive stays in your control</small></span>
+          </button>
+          <button class="shot" type="button" data-image="screenshots/customSettings.png" data-caption="Studio settings and ambient audio">
+            <img src="screenshots/customSettings.png" alt="Settings and ambient audio controls" loading="lazy">
+            <span class="shot-caption">Settings &amp; ambience<small>Make the studio feel like yours</small></span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section id="setup">
+      <div class="wrap">
+        <div class="section-heading">
+          <div class="section-kicker">Up and running</div>
+          <h2>Quick setup</h2>
+          <p>Choose the way you want to explore. Windows users can start with the ready-to-run app.</p>
+        </div>
+        <div class="setup-grid">
+          <article class="setup-card glass">
+            <h3><span>01</span> Windows</h3>
+            <ol>
+              <li>Download <a href="https://github.com/SM-SAYEEM/streetview-studio/releases/download/v4.1.0/StreetViewStudio.exe">StreetViewStudio.exe</a> from the v4.1.0 release.</li>
+              <li>Double-click the app; it opens the studio in your browser.</li>
+              <li>No Python or library installation required.</li>
+            </ol>
+          </article>
+          <article class="setup-card glass">
+            <h3><span>02</span> Linux / macOS</h3>
+            <ol>
+              <li>Install Python 3.8+ and extract the source ZIP.</li>
+              <li>In the project folder, install dependencies with <code>python -m pip install -r requirements.txt</code>.</li>
+              <li>Run <code>python server.py</code> and open the local URL it prints.</li>
+            </ol>
+            <p class="setup-note">For Windows source installs, set <code>PYFRPC_NOEXT="1"</code> before installing dependencies.</p>
+          </article>
+          <article class="setup-card glass">
+            <h3><span>03</span> Android Termux</h3>
+            <ol>
+              <li>Install Python in Termux: <code>pkg install python</code>.</li>
+              <li>Copy the app files and existing tour folders to your device.</li>
+              <li>Run <code>python server.py --viewer-only</code>, then open the printed localhost address in Chrome.</li>
+            </ol>
+            <p class="setup-note">Viewer-only mode is read-only and needs no downloader dependencies.</p>
+          </article>
+        </div>
+        <article class="prompt-card glass">
+          <div class="prompt-top">
+            <div>
+              <h3>Want a personal setup walkthrough?</h3>
+              <p>Copy this prompt and ask your favorite AI assistant for step-by-step help.</p>
+            </div>
+            <button class="button prompt-copy" id="copy-prompt" type="button">
+              <span aria-hidden="true">▢</span> <span id="copy-label">Copy AI Setup Prompt</span>
+            </button>
+          </div>
+          <p class="prompt-text" id="setup-prompt">I want to set up and run the open-source project StreetView Studio (github.com/SM-SAYEEM/streetview-studio) on my device. My operating system is [Windows / Mac / Linux / Android Termux], and I currently have [mention if Python is installed or not]. Please read the repository structure and ARCHITECTURE.md / README.md guidelines (especially the Windows PYFRPC_NOEXT="1" flag for streetlevel) and guide me step-by-step in simple language on how to download, install, and run it.</p>
+          <p class="sr-only" id="copy-status" aria-live="polite"></p>
+        </article>
+      </div>
+    </section>
+
+    <section id="shortcuts">
+      <div class="wrap">
+        <div class="section-heading">
+          <div class="section-kicker">Keep your hands on the wheel</div>
+          <h2>Viewer shortcuts</h2>
+          <p>Move through the route and adjust the view without leaving the drive.</p>
+        </div>
+        <div class="shortcuts glass">
+          <table>
+            <thead><tr><th scope="col">Key</th><th scope="col">Action</th></tr></thead>
+            <tbody>
+              <tr><td><code>W</code> / <code>PageUp</code></td><td>Move forward along the road</td></tr>
+              <tr><td><code>S</code> / <code>PageDown</code></td><td>Move backward along the road</td></tr>
+              <tr><td><code>A</code> / <code>D</code> / <code>←</code> / <code>→</code></td><td>Turn the camera view left / right</td></tr>
+              <tr><td><code>↑</code> / <code>↓</code></td><td>Tilt the camera view up / down</td></tr>
+              <tr><td><code>Home</code> / <code>End</code></td><td>Jump to the first / last panorama</td></tr>
+              <tr><td><code>Space</code></td><td>Play / pause Autopilot</td></tr>
+              <tr><td><code>F</code></td><td>Toggle fullscreen</td></tr>
+              <tr><td><code>+</code> / <code>=</code> / <code>NumpadAdd</code></td><td>Smoothly zoom in</td></tr>
+              <tr><td><code>-</code> / <code>NumpadSubtract</code></td><td>Smoothly zoom out</td></tr>
+              <tr><td><code>0</code></td><td>Reset zoom to 100°</td></tr>
+              <tr><td><code>M</code></td><td>Show / hide the route mini-map</td></tr>
+              <tr><td><code>N</code></td><td>Toggle ambient sound</td></tr>
+              <tr><td><code>H</code></td><td>Toggle HD / 8K master view</td></tr>
+              <tr><td><code>L</code></td><td>Toggle Scenic Look-Around</td></tr>
+              <tr><td><code>C</code></td><td>Compare years when another year is available</td></tr>
+              <tr><td><code>K</code> / <code>/</code> / <code>?</code></td><td>Toggle shortcut help; <code>Escape</code> closes it</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <div class="footer-credit">
+        <span>Created by <strong>Md Sayeem Sheikh</strong></span>
+        <span>AI co-architect <strong>Google Gemini</strong></span>
+        <span><a href="https://github.com/SM-SAYEEM/streetview-studio/blob/main/LICENSE">MIT License</a></span>
+      </div>
+      <span>Made to keep the roads close. <a href="https://github.com/SM-SAYEEM/streetview-studio">View on GitHub ↗</a></span>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview" aria-hidden="true">
+    <div class="lightbox-content">
+      <button class="lightbox-close" type="button" aria-label="Close image preview">×</button>
+      <img alt="" id="lightbox-image">
+      <p class="lightbox-caption" id="lightbox-caption"></p>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const gallery = document.querySelector(".gallery");
+      const lightbox = document.getElementById("lightbox");
+      const lightboxImage = document.getElementById("lightbox-image");
+      const lightboxCaption = document.getElementById("lightbox-caption");
+      const closeButton = document.querySelector(".lightbox-close");
+      let lastFocusedElement = null;
+
+      function closeLightbox() {
+        lightbox.classList.remove("is-open");
+        lightbox.setAttribute("aria-hidden", "true");
+        lightboxImage.removeAttribute("src");
+        if (lastFocusedElement) lastFocusedElement.focus();
+      }
+
+      gallery.addEventListener("click", (event) => {
+        const shot = event.target.closest(".shot");
+        if (!shot) return;
+        lastFocusedElement = shot;
+        lightboxImage.src = shot.dataset.image;
+        lightboxImage.alt = shot.querySelector("img").alt;
+        lightboxCaption.textContent = shot.dataset.caption;
+        lightbox.classList.add("is-open");
+        lightbox.setAttribute("aria-hidden", "false");
+        closeButton.focus();
+      });
+
+      closeButton.addEventListener("click", closeLightbox);
+      lightbox.addEventListener("click", (event) => {
+        if (event.target === lightbox) closeLightbox();
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && lightbox.classList.contains("is-open")) closeLightbox();
+      });
+
+      const copyButton = document.getElementById("copy-prompt");
+      const copyLabel = document.getElementById("copy-label");
+      const copyStatus = document.getElementById("copy-status");
+      const prompt = document.getElementById("setup-prompt").textContent;
+      copyButton.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(prompt);
+          copyLabel.textContent = "Copied!";
+          copyStatus.textContent = "Setup prompt copied to clipboard.";
+          copyButton.disabled = true;
+          window.setTimeout(() => {
+            copyLabel.textContent = "Copy AI Setup Prompt";
+            copyButton.disabled = false;
+          }, 1800);
+        } catch (error) {
+          copyStatus.textContent = "Could not access the clipboard. Select and copy the prompt text above.";
+          copyLabel.textContent = "Clipboard unavailable";
+          window.setTimeout(() => {
+            copyLabel.textContent = "Copy AI Setup Prompt";
+          }, 2500);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

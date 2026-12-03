@@ -39,6 +39,8 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 ├── version_info.py                 # Application and streetlevel version reporting
 ├── view_copy.py                    # Creates reduced-width viewer copies while preserving metadata
 ├── docs/
+│   ├── index.html                  # GitHub Pages landing page
+│   ├── logo.png                    # Landing page brand image
 │   ├── BUILD_SPEC_v4.0.md          # v4.0 implementation cards and verification notes
 │   ├── BUILD_SPEC_v4.1.md          # v4.1.0 implementation cards and verification checklist
 │   ├── ROADMAP_v3.md               # Product milestones and future-work backlog
@@ -63,7 +65,7 @@ StreetView_Studio/                  # Portable project root (safe to move or ren
 │   ├── viewer.html                 # Standalone local tour viewer page
 │   ├── viewer.css                  # Viewer HUD, route map, minimap, and Zen Mode styles
 │   ├── viewer.js                   # Panorama loading, navigation, comparison, and soundscape controls
-│   ├── audio/                      # User-managed ambient audio tracks; empty by default
+│   ├── audio/                      # User-managed ambient audio tracks; (includes default_ambient.mp3)
 │   └── backgrounds/                # Dashboard slideshow images, validated before display
 └── tours/                          # User-managed archives (ignored by Git)
     ├── catalog.json                # Local metadata catalog; on-disk/offloaded state is derived
