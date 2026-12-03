@@ -69,14 +69,6 @@
       pointer-events: none;
     }
     .hero-inner { max-width: 860px; margin: 0 auto; text-align: center; }
-    .hero-logo {
-      width: 76px;
-      height: 76px;
-      margin: 0 auto 23px;
-      border: 1px solid rgba(185, 241, 208, .28);
-      border-radius: 24px;
-      box-shadow: 0 14px 52px rgba(37, 192, 119, .2);
-    }
     .eyebrow {
       display: inline-flex;
       align-items: center;
@@ -232,9 +224,8 @@
     .shortcuts td:first-child { width: 42%; color: var(--green); }
 
     footer { padding: 30px 0 42px; border-top: 1px solid rgba(177,211,194,.09); }
-    .footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; color: #819389; font-size: .82rem; }
-    .footer-credit { display: flex; flex-wrap: wrap; gap: 10px 20px; }
-    .footer-credit strong { color: #c0d0c5; font-weight: 600; }
+    .footer-inner { color: #819389; font-size: .82rem; text-align: center; }
+    .footer-inner p { margin: 0; }
     .footer-inner a { color: #a9cdb6; text-decoration: none; }
     .footer-inner a:hover { color: var(--green); }
     .lightbox {
@@ -264,12 +255,19 @@
     }
     @media (max-width: 768px) {
       .wrap { width: min(100% - 32px, var(--max)); }
-      .nav { min-height: 62px; }
-      .nav-links { gap: 14px; }
-      .nav-links a { font-size: .78rem; }
-      .nav-links a:nth-child(1), .nav-links a:nth-child(2) { display: none; }
+      .nav { min-height: 62px; flex-wrap: wrap; row-gap: 0; padding-block: 10px; }
+      .nav-links {
+        flex: 0 0 100%;
+        gap: 18px;
+        overflow-x: auto;
+        padding: 7px 0 2px;
+        scroll-behavior: smooth;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+      }
+      .nav-links::-webkit-scrollbar { display: none; }
+      .nav-links a { flex: 0 0 auto; font-size: .78rem; }
       .hero { padding: 65px 0 52px; }
-      .hero-logo { width: 66px; height: 66px; border-radius: 20px; }
       .hero-visual { margin-top: 42px; padding: 7px; }
       .hero-visual img { max-height: 340px; }
       .visual-tag { right: 13px; bottom: 13px; }
@@ -297,7 +295,6 @@
       .story-quote { padding: 18px; font-size: 1rem; }
       .shortcuts th, .shortcuts td { padding: 10px 9px; font-size: .78rem; }
       .shortcuts td:first-child { width: 45%; }
-      .footer-inner { align-items: flex-start; flex-direction: column; }
       .lightbox { padding: 14px; }
       .lightbox-close { top: -12px; right: -7px; }
     }
@@ -325,7 +322,6 @@
   <main>
     <header class="hero">
       <div class="wrap hero-inner">
-        <img class="hero-logo" src="logo.png" alt="StreetView Studio logo">
         <div class="eyebrow">Offline 360° road archiver</div>
         <h1>StreetView Studio <span class="version">v4.1.0</span></h1>
         <p class="hero-copy">Keep the road memories that matter. <strong>Archive historical Street View panoramas</strong> and revisit your favorite routes in a cinematic, completely offline virtual drive.</p>
@@ -521,7 +517,7 @@
               <tr><td><code>H</code></td><td>Toggle HD / 8K master view</td></tr>
               <tr><td><code>L</code></td><td>Toggle Scenic Look-Around</td></tr>
               <tr><td><code>C</code></td><td>Compare years when another year is available</td></tr>
-              <tr><td><code>K</code> / <code>/</code> / <code>?</code></td><td>Toggle shortcut help; <code>Escape</code> closes it</td></tr>
+              <tr><td><code>K</code> / <code>?</code></td><td>Toggle shortcut help; <code>Escape</code> closes it</td></tr>
             </tbody>
           </table>
         </div>
@@ -531,12 +527,7 @@
 
   <footer>
     <div class="wrap footer-inner">
-      <div class="footer-credit">
-        <span>Created by <strong>Md Sayeem Sheikh</strong></span>
-        <span>AI co-architect <strong>Google Gemini</strong></span>
-        <span><a href="https://github.com/SM-SAYEEM/streetview-studio/blob/main/LICENSE">MIT License</a></span>
-      </div>
-      <span>Made to keep the roads close. <a href="https://github.com/SM-SAYEEM/streetview-studio">View on GitHub ↗</a></span>
+      <p>© 2026 Md Sayeem Sheikh · Released under the <a href="https://github.com/SM-SAYEEM/streetview-studio/blob/main/LICENSE">MIT License</a> · <a href="https://github.com/SM-SAYEEM/streetview-studio">View on GitHub ↗</a></p>
     </div>
   </footer>
 
