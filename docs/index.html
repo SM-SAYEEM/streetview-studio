@@ -74,6 +74,10 @@
       display: inline-flex;
       align-items: center;
       gap: 9px;
+      padding: 8px 13px;
+      border: 1px solid rgba(99, 230, 162, .2);
+      border-radius: 999px;
+      background: rgba(49, 158, 103, .08);
       color: #b7d5c3;
       font-size: .78rem;
       font-weight: 680;
@@ -82,19 +86,16 @@
     }
     .eyebrow::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 13px var(--green); }
     h1 { margin: 14px 0 14px; font-size: clamp(2.6rem, 7vw, 5rem); line-height: 1.06; letter-spacing: -.065em; }
-    .version {
+    .eyebrow-separator { color: #73877b; letter-spacing: 0; }
+    .eyebrow .version {
       display: inline-flex;
       vertical-align: middle;
       align-items: center;
-      margin-left: 8px;
-      padding: 6px 10px;
-      border: 1px solid rgba(99, 230, 162, .25);
-      border-radius: 999px;
-      background: rgba(49, 158, 103, .12);
       color: var(--green);
-      font-size: .76rem;
+      font-size: inherit;
       font-weight: 700;
-      letter-spacing: .02em;
+      letter-spacing: inherit;
+      text-transform: none;
     }
     .hero-copy { max-width: 680px; margin: 0 auto; color: #a9bbb0; font-size: clamp(1.02rem, 2.2vw, 1.2rem); }
     .hero-copy strong { color: #e6f4ea; font-weight: 600; }
@@ -287,7 +288,7 @@
       .nav-links .nav-github { font-size: .74rem; }
       .hero { padding-top: 54px; }
       h1 { font-size: clamp(2.35rem, 11vw, 3.3rem); }
-      .version { margin-left: 4px; padding: 5px 8px; font-size: .68rem; }
+      .eyebrow .version { font-size: inherit; }
       .actions { flex-direction: column; align-items: stretch; }
       .button { width: 100%; }
       .feature-grid, .gallery { grid-template-columns: 1fr; }
@@ -324,15 +325,15 @@
     <header class="hero">
       <canvas id="hero-particles" aria-hidden="true"></canvas>
       <div class="wrap hero-inner">
-        <div class="eyebrow">Offline 360° road archiver</div>
-        <h1>StreetView Studio <span class="version">v4.1.0</span></h1>
+        <div class="eyebrow">Offline 360° road archiver <span class="eyebrow-separator" aria-hidden="true">·</span><span class="version">v4.1.0</span></div>
+        <h1>StreetView Studio</h1>
         <p class="hero-copy">Keep the road memories that matter. <strong>Archive historical Street View panoramas</strong> and revisit your favorite routes in a cinematic, completely offline virtual drive.</p>
         <div class="actions">
           <a class="button button-primary" href="https://github.com/SM-SAYEEM/streetview-studio/releases/download/v4.1.0/StreetViewStudio.exe">
             Download Windows (.exe) <span class="arrow" aria-hidden="true">↓</span>
           </a>
           <a class="button" href="https://github.com/SM-SAYEEM/streetview-studio" target="_blank" rel="noopener noreferrer">View on GitHub <span aria-hidden="true">↗</span></a>
-          <a class="button" href="https://github.com/SM-SAYEEM/streetview-studio/blob/main/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">বাংলা গাইড (User Guide) <span aria-hidden="true">↗</span></a>
+          <a class="button" href="https://github.com/SM-SAYEEM/streetview-studio/blob/main/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">User Guide <span aria-hidden="true">↗</span></a>
         </div>
         <p class="hero-note">Free &amp; open source <span aria-hidden="true">·</span> Windows, Linux &amp; Android Termux</p>
         <div class="hero-visual">
@@ -549,7 +550,7 @@
       if (!context) return;
 
       const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
-      const colors = ["#10b981", "#f59e0b"];
+      const colors = ["#10b981", "#34d399", "#fbbf24"];
       const particles = [];
       const pointer = { x: 0, y: 0, active: false };
       let width = 0;
@@ -565,17 +566,53 @@
 
       function draw() {
         context.clearRect(0, 0, width, height);
+        drawHalo();
+        drawConnections();
         for (const particle of particles) {
           context.globalAlpha = particle.opacity;
           context.fillStyle = particle.color;
           context.shadowColor = particle.color;
-          context.shadowBlur = 7;
+          context.shadowBlur = particle.size * 3.5;
           context.beginPath();
           context.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
           context.fill();
         }
         context.globalAlpha = 1;
         context.shadowBlur = 0;
+      }
+
+      function drawHalo() {
+        if (!pointer.active) return;
+        const radius = 180;
+        const gradient = context.createRadialGradient(pointer.x, pointer.y, 0, pointer.x, pointer.y, radius);
+        gradient.addColorStop(0, "rgba(52, 211, 153, .19)");
+        gradient.addColorStop(0.45, "rgba(16, 185, 129, .08)");
+        gradient.addColorStop(1, "rgba(16, 185, 129, 0)");
+        context.fillStyle = gradient;
+        context.beginPath();
+        context.arc(pointer.x, pointer.y, radius, 0, Math.PI * 2);
+        context.fill();
+      }
+
+      function drawConnections() {
+        const maxDistance = 95;
+        const maxDistanceSquared = maxDistance * maxDistance;
+        context.shadowBlur = 0;
+        context.lineWidth = 0.8;
+        for (let first = 0; first < particles.length; first += 1) {
+          for (let second = first + 1; second < particles.length; second += 1) {
+            const dx = particles[first].x - particles[second].x;
+            const dy = particles[first].y - particles[second].y;
+            const distanceSquared = dx * dx + dy * dy;
+            if (distanceSquared >= maxDistanceSquared) continue;
+            const distance = Math.sqrt(distanceSquared);
+            context.strokeStyle = `rgba(52, 211, 153, ${(1 - distance / maxDistance) * 0.16})`;
+            context.beginPath();
+            context.moveTo(particles[first].x, particles[first].y);
+            context.lineTo(particles[second].x, particles[second].y);
+            context.stroke();
+          }
+        }
       }
 
       function resize() {
@@ -589,7 +626,7 @@
         canvas.height = Math.round(height * pixelRatio);
         context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
 
-        const count = window.innerWidth <= 768 ? 45 : 90;
+        const count = window.innerWidth <= 768 ? 85 : 160;
         if (particles.length !== count || !oldWidth || !oldHeight) {
           particles.length = 0;
           for (let index = 0; index < count; index += 1) {
@@ -602,8 +639,8 @@
               y,
               vx: 0,
               vy: 0,
-              size: 0.7 + Math.random() * 1.1,
-              opacity: 0.2 + Math.random() * 0.36,
+              size: 1.6 + Math.random() * 2.6,
+              opacity: 0.42 + Math.random() * 0.4,
               color: colors[Math.floor(Math.random() * colors.length)],
               phase: Math.random() * Math.PI * 2
             });
@@ -629,7 +666,6 @@
         const delta = Math.min((timestamp - (lastFrame || timestamp)) / 1000, 0.04);
         lastFrame = timestamp;
         time += delta;
-        context.clearRect(0, 0, width, height);
 
         for (const particle of particles) {
           const homeX = particle.anchorX + Math.sin(time * 0.35 + particle.phase) * 3;
@@ -641,8 +677,8 @@
             const dx = particle.x - pointer.x;
             const dy = particle.y - pointer.y;
             const distance = Math.hypot(dx, dy);
-            if (distance < 110) {
-              const strength = (1 - distance / 110) * 620;
+            if (distance < 145) {
+              const strength = (1 - distance / 145) * 900;
               const angle = distance ? Math.atan2(dy, dx) : particle.phase;
               ax += Math.cos(angle) * strength;
               ay += Math.sin(angle) * strength;
@@ -653,16 +689,8 @@
           particle.vy = (particle.vy + ay * delta) * Math.pow(0.88, delta * 60);
           particle.x += particle.vx * delta;
           particle.y += particle.vy * delta;
-          context.globalAlpha = particle.opacity;
-          context.fillStyle = particle.color;
-          context.shadowColor = particle.color;
-          context.shadowBlur = 7;
-          context.beginPath();
-          context.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
-          context.fill();
         }
-        context.globalAlpha = 1;
-        context.shadowBlur = 0;
+        draw();
         frameId = window.requestAnimationFrame(animate);
       }
 
