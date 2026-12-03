@@ -2,6 +2,7 @@ tours/*
 !tours/.gitkeep
 studio/audio/*
 !studio/audio/.gitkeep
+!studio/audio/default_ambient.mp3
 __pycache__/
 *.pyc
 build/

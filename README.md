@@ -128,3 +128,4 @@ For developers or AI assistants looking to extend this project, please refer to 
 - **AI Development Partner:** **Google Gemini** (architecture design, backend engine, and iterative debugging)
 - **Powered by:** Python Standard Library, [`streetlevel`](https://github.com), and [`Pannellum`](https://pannellum.org)
 - Licensed under the **MIT License** — free to use, modify, and share.
+- **Default Ambient Audio:** Royalty-free background track (`default_ambient.mp3`) by AtlasAudio
