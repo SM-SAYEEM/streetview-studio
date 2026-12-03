@@ -129,3 +129,7 @@ For developers or AI assistants looking to extend this project, please refer to 
 - **Powered by:** Python Standard Library, [`streetlevel`](https://github.com), and [`Pannellum`](https://pannellum.org)
 - Licensed under the **MIT License** — free to use, modify, and share.
 - **Default Ambient Audio:** Royalty-free background track (`default_ambient.mp3`) by AtlasAudio
+
+**100% Local & Private:** Runs strictly on localhost—all downloaded panoramas, catalogs, and settings stay on your own device and are never sent to any external server.
+
+Disclaimer: StreetView Studio is an independent open-source tool and is not affiliated with, endorsed by, or sponsored by Google LLC. "Google" and "Google Street View" are trademarks of Google LLC. Users are responsible for complying with Google's Terms of Service when downloading imagery.

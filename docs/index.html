@@ -121,31 +121,6 @@
     .button-primary:hover { border-color: transparent; background: linear-gradient(135deg, #89f4b8, #42d891); }
     .button .arrow { font-size: 1.15rem; line-height: 1; }
     .hero-note { margin: 14px 0 0; color: #73877b; font-size: .81rem; }
-    .hero-visual {
-      position: relative;
-      max-width: 880px;
-      margin: 62px auto 0;
-      padding: 10px;
-      border: 1px solid rgba(171, 224, 192, .2);
-      border-radius: 20px;
-      background: linear-gradient(135deg, rgba(142, 223, 173, .12), rgba(255,255,255,.02));
-      box-shadow: 0 35px 100px rgba(0,0,0,.4), 0 0 85px rgba(37, 173, 113, .09);
-    }
-    .hero-visual img { display: block; width: 100%; max-height: 495px; object-fit: cover; object-position: center; border-radius: 12px; }
-    .visual-tag {
-      position: absolute;
-      right: 24px;
-      bottom: 24px;
-      padding: 8px 12px;
-      border: 1px solid rgba(255,255,255,.16);
-      border-radius: 999px;
-      background: rgba(7,17,15,.74);
-      color: #e1eee5;
-      font-size: .78rem;
-      backdrop-filter: blur(10px);
-    }
-    .visual-tag span { color: var(--green); }
-
     section { padding: 70px 0; }
     .section-heading { max-width: 660px; margin: 0 auto 32px; text-align: center; }
     .section-kicker { color: var(--green); font-size: .75rem; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
@@ -178,6 +153,8 @@
     .feature-icon { width: 39px; height: 39px; display: grid; place-items: center; border: 1px solid rgba(99,230,162,.19); border-radius: 12px; background: rgba(62,194,125,.09); color: var(--green); font-size: 1.15rem; }
     .feature h3 { margin: 17px 0 7px; font-size: 1.02rem; letter-spacing: -.02em; }
     .feature p { margin: 0; color: var(--muted); font-size: .9rem; }
+    .privacy-callout { margin-top: 18px; padding: 18px 21px; border: 1px solid rgba(99,230,162,.2); border-radius: 15px; background: linear-gradient(135deg, rgba(49,158,103,.12), rgba(12,24,21,.58)); color: #aebfb4; font-size: .9rem; }
+    .privacy-callout strong { color: #b9f4d0; }
     code { padding: .13em .38em; border: 1px solid rgba(255,255,255,.08); border-radius: 5px; background: rgba(255,255,255,.055); color: #c5efd6; font: .9em ui-monospace, SFMono-Regular, Consolas, monospace; }
 
     .gallery { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; }
@@ -215,7 +192,8 @@
     .prompt-copy { flex: 0 0 auto; border: 1px solid rgba(99,230,162,.27); background: rgba(45,160,100,.1); color: #b9f4d0; cursor: pointer; }
     .prompt-copy:hover { background: rgba(45,160,100,.19); }
     .prompt-copy:disabled { opacity: .8; cursor: default; }
-    .prompt-text { margin: 18px 0 0; padding: 16px; border: 1px solid rgba(255,255,255,.065); border-radius: 12px; background: rgba(0,0,0,.17); color: #a7b9ad; font-size: .82rem; }
+    .prompt-text { overflow-wrap: anywhere; margin: 18px 0 0; padding: 16px; border: 1px solid rgba(255,255,255,.065); border-radius: 12px; background: rgba(0,0,0,.28); color: #a7b9ad; font: .82rem/1.65 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; }
+    .prompt-text code { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; }
 
     .shortcuts { overflow: hidden; }
     .shortcuts table { width: 100%; border-collapse: collapse; }
@@ -270,9 +248,6 @@
       .nav-links::-webkit-scrollbar { display: none; }
       .nav-links a { flex: 0 0 auto; font-size: .78rem; }
       .hero { padding: 65px 0 52px; }
-      .hero-visual { margin-top: 42px; padding: 7px; }
-      .hero-visual img { max-height: 340px; }
-      .visual-tag { right: 13px; bottom: 13px; }
       section { padding: 52px 0; }
       .story { padding: 23px; }
       .feature { min-height: 0; padding: 19px; }
@@ -308,7 +283,7 @@
 <body>
   <nav class="topbar" aria-label="Main navigation">
     <div class="wrap nav">
-      <a class="brand" href="#" aria-label="StreetView Studio home">
+      <a class="brand" href="#top" aria-label="StreetView Studio home">
         <img src="logo.png" alt="">
         <span>StreetView Studio</span>
       </a>
@@ -316,18 +291,19 @@
         <a href="#features">Features</a>
         <a href="#screenshots">Screenshots</a>
         <a href="#setup">Setup</a>
+        <a href="#shortcuts">Shortcuts</a>
         <a class="nav-github" href="https://github.com/SM-SAYEEM/streetview-studio" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
   </nav>
 
   <main>
-    <header class="hero">
+    <header class="hero" id="top">
       <canvas id="hero-particles" aria-hidden="true"></canvas>
       <div class="wrap hero-inner">
         <div class="eyebrow">Offline 360° road archiver <span class="eyebrow-separator" aria-hidden="true">·</span><span class="version">v4.1.0</span></div>
         <h1>StreetView Studio</h1>
-        <p class="hero-copy">Keep the road memories that matter. <strong>Archive historical Street View panoramas</strong> and revisit your favorite routes in a cinematic, completely offline virtual drive.</p>
+        <p class="hero-copy">Keep the road memories that matter. <strong>Archive historical Street View panoramas while online</strong>, then revisit your favorite routes in a smooth, completely offline virtual drive.</p>
         <div class="actions">
           <a class="button button-primary" href="https://github.com/SM-SAYEEM/streetview-studio/releases/download/v4.1.0/StreetViewStudio.exe">
             Download Windows (.exe) <span class="arrow" aria-hidden="true">↓</span>
@@ -335,11 +311,7 @@
           <a class="button" href="https://github.com/SM-SAYEEM/streetview-studio" target="_blank" rel="noopener noreferrer">View on GitHub <span aria-hidden="true">↗</span></a>
           <a class="button" href="https://github.com/SM-SAYEEM/streetview-studio/blob/main/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">User Guide <span aria-hidden="true">↗</span></a>
         </div>
-        <p class="hero-note">Free &amp; open source <span aria-hidden="true">·</span> Windows, Linux &amp; Android Termux</p>
-        <div class="hero-visual">
-          <img src="screenshots/viewer.png" alt="StreetView Studio's cinematic 360-degree road viewer">
-          <div class="visual-tag"><span>●</span> Your route. Your memories. Offline.</div>
-        </div>
+        <p class="hero-note">Free &amp; open source <span aria-hidden="true">·</span> Windows, macOS, Linux &amp; Android Termux (Viewer-Only)</p>
       </div>
     </header>
 
@@ -368,7 +340,7 @@
           <article class="feature">
             <div class="feature-icon" aria-hidden="true">⌁</div>
             <h3>Path Scanner</h3>
-            <p>Trace road panoramas between map points, check historical coverage, and estimate storage. Zoom 5 archives the best available image, up to 13K/16K.</p>
+            <p>Trace road panoramas between map points, check historical coverage, and estimate storage; tracing and downloading require an internet connection. Zoom 5 archives the highest available resolution (up to 13K/16K, depending on original panorama coverage).</p>
           </article>
           <article class="feature">
             <div class="feature-icon" aria-hidden="true">▤</div>
@@ -396,6 +368,7 @@
             <p>Take existing tours on the go. Run <code>python server.py --viewer-only</code> for a read-only viewer using Python’s standard library.</p>
           </article>
         </div>
+        <aside class="privacy-callout"><strong>100% Local &amp; Private:</strong> Runs strictly on localhost—all downloaded panoramas, catalogs, and settings stay on your own device and are never sent to any external server.</aside>
       </div>
     </section>
 
@@ -466,7 +439,6 @@
               <li>In the project folder, install dependencies with <code>python -m pip install -r requirements.txt</code>.</li>
               <li>Run <code>python server.py</code> and open the local URL it prints.</li>
             </ol>
-            <p class="setup-note">For Windows source installs, set <code>PYFRPC_NOEXT="1"</code> before installing dependencies.</p>
           </article>
           <article class="setup-card glass">
             <h3><span>03</span> Android Termux</h3>
@@ -478,6 +450,7 @@
             <p class="setup-note">Viewer-only mode is read-only and needs no downloader dependencies.</p>
           </article>
         </div>
+        <p class="setup-note">Windows source install note (if not using the .exe): set <code>PYFRPC_NOEXT="1"</code> before pip install.</p>
         <article class="prompt-card glass">
           <div class="prompt-top">
             <div>
@@ -485,10 +458,10 @@
               <p>Copy this prompt and ask your favorite AI assistant for step-by-step help.</p>
             </div>
             <button class="button prompt-copy" id="copy-prompt" type="button">
-              <span aria-hidden="true">▢</span> <span id="copy-label">Copy AI Setup Prompt</span>
+              <span aria-hidden="true">▢</span> <span id="copy-label">Copy Prompt</span>
             </button>
           </div>
-          <p class="prompt-text" id="setup-prompt">I want to set up and run the open-source project StreetView Studio (github.com/SM-SAYEEM/streetview-studio) on my device. My operating system is [Windows / Mac / Linux / Android Termux], and I currently have [mention if Python is installed or not]. Please read the repository structure and ARCHITECTURE.md / README.md guidelines (especially the Windows PYFRPC_NOEXT="1" flag for streetlevel) and guide me step-by-step in simple language on how to download, install, and run it.</p>
+          <pre class="prompt-text"><code id="setup-prompt">I want to set up and run the open-source project StreetView Studio (github.com/SM-SAYEEM/streetview-studio) on my device. My operating system is [Windows / Mac / Linux / Android Termux], and I currently have [mention if Python is installed or not]. Please read the repository structure and ARCHITECTURE.md / README.md guidelines (especially the Windows PYFRPC_NOEXT="1" flag for streetlevel) and guide me step-by-step in simple language on how to download, install, and run it.</code></pre>
           <p class="sr-only" id="copy-status" aria-live="polite"></p>
         </article>
       </div>
@@ -531,12 +504,13 @@
   <footer>
     <div class="wrap footer-inner">
       <p>© 2026 Md Sayeem Sheikh · Released under the <a href="https://github.com/SM-SAYEEM/streetview-studio/blob/main/LICENSE">MIT License</a> · <a href="https://github.com/SM-SAYEEM/streetview-studio">View on GitHub ↗</a></p>
+      <p>Disclaimer: StreetView Studio is an independent open-source tool and is not affiliated with, endorsed by, or sponsored by Google LLC. "Google" and "Google Street View" are trademarks of Google LLC. Users are responsible for complying with Google's Terms of Service when downloading imagery.</p>
     </div>
   </footer>
 
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview" aria-hidden="true">
     <div class="lightbox-content">
-      <button class="lightbox-close" type="button" aria-label="Close image preview">×</button>
+      <button class="lightbox-close" type="button" aria-label="Close preview">×</button>
       <img alt="" id="lightbox-image">
       <p class="lightbox-caption" id="lightbox-caption"></p>
     </div>
@@ -793,14 +767,14 @@
           copyStatus.textContent = "Setup prompt copied to clipboard.";
           copyButton.disabled = true;
           window.setTimeout(() => {
-            copyLabel.textContent = "Copy AI Setup Prompt";
+            copyLabel.textContent = "Copy Prompt";
             copyButton.disabled = false;
           }, 1800);
         } catch (error) {
           copyStatus.textContent = "Could not access the clipboard. Select and copy the prompt text above.";
           copyLabel.textContent = "Clipboard unavailable";
           window.setTimeout(() => {
-            copyLabel.textContent = "Copy AI Setup Prompt";
+            copyLabel.textContent = "Copy Prompt";
           }, 2500);
         }
       });
