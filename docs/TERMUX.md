@@ -4,7 +4,7 @@ Termux can run StreetView Studio as a local, read-only tour viewer. The download
 
 ## Set up the app and tours
 
-1. Install Termux from a trusted source and install Python:
+1. Install [Termux from F-Droid](https://f-droid.org/packages/com.termux/) and then install Python:
 
    ```sh
    pkg install python

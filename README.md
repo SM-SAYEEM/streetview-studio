@@ -2,16 +2,18 @@
 
 ![Version](https://img.shields.io/badge/version-v4.1.0-blue)
 
-An offline-first, portable desktop web studio for archiving historical Google Street View 360° equirectangular panoramas along any road path at the maximum resolution available for each panorama (up to 13K/16K, depending on panorama availability) and exploring them in a cinematic, browser-based virtual driving viewer.
+An offline-first desktop web studio for archiving historical Google Street View 360° panoramas along any route at the resolution available for each panorama (up to 13K/16K) and exploring them in a browser-based virtual driving viewer.
+
+Project website: [https://sm-sayeem.github.io/streetview-studio/](https://sm-sayeem.github.io/streetview-studio/)
 
 **Created by:** Md Sayeem Sheikh  
 
 ---
 
 ## Story & Motivation
-Google Street View imagery can change, get blurred, or disappear over time when roads are reconstructed or privacy requests are processed. Having a deep attachment to rural life and wanting to preserve the earliest 2022 Street View memories of my village roads without expensive cameras or paid software, I built **StreetView Studio**.
+Google Street View imagery can change, be blurred, or disappear after road reconstruction or privacy updates. **StreetView Studio** was built to preserve the earliest available 2022 Street View memories of village roads without expensive cameras or paid software.
 
-It turns any road stretch into a permanent, offline virtual road trip—complete with autopilot driving, compass-locked camera transitions, and a clean screenshot mode.
+It turns a saved road stretch into an offline virtual road trip with autopilot, compass-locked transitions, and a clean screenshot mode.
 
 ---
 
@@ -19,8 +21,8 @@ It turns any road stretch into a permanent, offline virtual road trip—complete
 
 You do **not** need to know programming or Git to use this tool:
 
-1. **Windows (no Python or libraries required):** Download **`StreetViewStudio.exe`** from the latest [**Release**](../../releases), then double-click it. The app opens in your browser automatically.
-2. **Run from source:** Download **`Source code (zip)`** from the latest [**Release**](../../releases) (or click **Code -> Download ZIP** above), then extract it anywhere on your PC.
+1. **Windows 10/11 (64-bit / x64):** Download the pre-built **`StreetViewStudio.exe`** from [**v4.1.0**](https://github.com/SM-SAYEEM/streetview-studio/releases/tag/v4.1.0), then double-click it. The app opens in your browser automatically.
+2. **Run from source:** Download **`Source code (zip)`** from the [**Releases page**](https://github.com/SM-SAYEEM/streetview-studio/releases), or use **Code -> Download ZIP** on the [repository home page](https://github.com/SM-SAYEEM/streetview-studio), then extract it anywhere on your PC.
 3. **Install Python:** For source mode, install **Python 3.8+** *(make sure to check **"Add python.exe to PATH"** during installation)*.
 4. **Install Desktop Source Dependencies:** `requirements.txt` pins `streetlevel==0.13.0` and lists the downloader dependencies. On Windows PowerShell, from the project folder run:
    ```powershell
@@ -30,7 +32,7 @@ You do **not** need to know programming or Git to use this tool:
 5. **Launch the source version:**
    - **Windows:** Double-click **`Launch_Studio.bat`** for the headless server, or run `python server.py --window` for the native control window. Use `python server.py --headless` to explicitly run in a terminal.
    - **Linux / macOS:** Run `python server.py` and open the URL printed in the terminal.
-   - **Android (Termux):** Run `python server.py --viewer-only` to open existing tours read-only. See [`docs/TERMUX.md`](docs/TERMUX.md).
+   - **Android (Termux):** Run `python server.py --viewer-only` to open existing tours read-only. See the [Termux guide](docs/TERMUX.md) or [the GitHub copy](https://github.com/SM-SAYEEM/streetview-studio/blob/main/docs/TERMUX.md).
 
 ---
 
@@ -38,7 +40,7 @@ You do **not** need to know programming or Git to use this tool:
 
 If you are unsure how to set this up on your specific device (Windows, Mac, Linux, or Android Termux), copy the prompt below and paste it into **Gemini, ChatGPT, or Claude**:
 
-> *"I want to set up and run the open-source project **StreetView Studio** (`github.com/SM-SAYEEM/streetview-studio`) on my device. My operating system is **[Write Windows / Mac / Linux / Android Termux here]**, and I currently have **[mention if Python is installed or not]**. Please read the repository structure and `ARCHITECTURE.md` / `README.md` guidelines (especially the Windows `PYFRPC_NOEXT="1"` flag for `streetlevel`) and guide me step-by-step in simple language on how to download, install, and run it."*
+> *"I want to set up and run the open-source project **StreetView Studio** (`https://github.com/SM-SAYEEM/streetview-studio`) on my device. My operating system is **[Write Windows / Mac / Linux / Android Termux here]**, and I currently have **[mention if Python is installed or not]**. Please read the repository structure and `ARCHITECTURE.md` / `README.md` guidelines (especially the Windows `PYFRPC_NOEXT="1"` flag for `streetlevel`) and guide me step-by-step in simple language on how to download, install, and run it."*
 
 ---
 ## Screenshots
@@ -86,7 +88,7 @@ If you are unsure how to set this up on your specific device (Windows, Mac, Linu
 
 ### 5. Native Desktop Control & Read-Only Viewer
 - On Windows, the standalone app provides a native control window with **Open in Browser** and **Quit**. Source users can request it with `python server.py --window`; `--headless` forces terminal mode. Launching again detects the running local instance instead of starting another server.
-- `python server.py --viewer-only` serves tours without enabling changes. This mode is suitable for Termux and uses only the Python standard library; follow [`docs/TERMUX.md`](docs/TERMUX.md).
+- `python server.py --viewer-only` serves tours without enabling changes. This mode is suitable for Termux and uses only the Python standard library; follow the [Termux guide](docs/TERMUX.md).
 
 ### 6. Dynamic Glassmorphism Dashboard
 - Drop any custom landscape images into `studio/backgrounds/` (no renaming needed) for a smooth background slideshow, with automatic fallback to your archived tour panoramas.
@@ -124,7 +126,7 @@ For developers looking to extend this project, refer to [`ARCHITECTURE.md`](ARCH
 
 ## Credits & License
 - **Conceived, Designed & Built by:** **Md Sayeem Sheikh**
-- **Powered by:** Python Standard Library, [`streetlevel`](https://github.com), and [`Pannellum`](https://pannellum.org)
+- **Powered by:** Python Standard Library, [`streetlevel`](https://github.com/sk-zk/streetlevel), [`Pannellum`](https://pannellum.org), and [`pyexiv2`](https://github.com/LeoHsiao1/pyexiv2)
 - Licensed under the **MIT License** — free to use, modify, and share.
 - **Default Ambient Audio:** Royalty-free background track (`default_ambient.mp3`) by AtlasAudio
 

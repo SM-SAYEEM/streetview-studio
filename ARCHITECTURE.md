@@ -2,7 +2,7 @@
 
 ## 1. System Overview
 
-StreetView Studio is an offline-first desktop web application for scanning road routes, archiving historical Google Street View panoramas, managing local tour archives, and viewing saved routes. The backend is a Python local HTTP server built on `ThreadingHTTPServer`; the dashboard and viewer are browser-based and served from `studio/`. Panorama metadata and image retrieval use `streetlevel==0.13.0`. The viewer uses the vendored Pannellum 2.5.6 engine.
+StreetView Studio is an offline-first desktop web application for scanning road routes, archiving historical Google Street View panoramas, managing local tour archives, and viewing saved routes. The backend is a Python local HTTP server built on `ThreadingHTTPServer`; the dashboard and viewer are browser-based and served from `studio/`. Panorama metadata and image retrieval use [`streetlevel==0.13.0`](https://github.com/sk-zk/streetlevel). The viewer uses the vendored [`Pannellum 2.5.6`](https://pannellum.org) engine. Metadata sidecar handling also uses [`pyexiv2`](https://github.com/LeoHsiao1/pyexiv2) when available.
 
 The application binds to loopback, normally on port 8080, and selects the next available port when necessary. Tour images, catalogs, configuration, and settings are stored locally. The viewer can run without an internet connection once its tour files are available.
 
