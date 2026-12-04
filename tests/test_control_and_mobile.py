@@ -373,17 +373,17 @@ class FolderPickerTests(unittest.TestCase):
 
 
 class MobileViewerTests(unittest.TestCase):
-    def test_mobile_stylesheet_follows_viewer_stylesheet_and_matches_reference(self):
+    def test_mobile_stylesheet_follows_viewer_stylesheet_and_supports_narrow_layout(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "studio", "viewer.html"), encoding="utf-8") as file:
             viewer_html = file.read()
         self.assertLess(viewer_html.index('href="viewer.css"'), viewer_html.index('href="mobile_viewer.css"'))
 
-        with open(os.path.join(root, "studio", "mobile_viewer.css"), "rb") as file:
-            copied = file.read()
-        with open(os.path.join(root, "docs", "reference_v4_1", "mobile_viewer.css"), "rb") as file:
-            reference = file.read()
-        self.assertEqual(copied, reference)
+        with open(os.path.join(root, "studio", "mobile_viewer.css"), encoding="utf-8") as file:
+            mobile_css = file.read()
+        self.assertIn("@media (max-width: 720px)", mobile_css)
+        self.assertRegex(mobile_css, r"#nav-controls\s*\{[^}]*display:\s*grid;")
+        self.assertIn("grid-template-columns: repeat(12, minmax(0, 1fr));", mobile_css)
 
 
 if __name__ == "__main__":

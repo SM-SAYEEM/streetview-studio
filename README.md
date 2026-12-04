@@ -5,12 +5,11 @@
 An offline-first, portable desktop web studio for archiving historical Google Street View 360° equirectangular panoramas along any road path at the maximum resolution available for each panorama (up to 13K/16K, depending on panorama availability) and exploring them in a cinematic, browser-based virtual driving viewer.
 
 **Created by:** Md Sayeem Sheikh  
-**AI Co-Architect:** Google Gemini
 
 ---
 
 ## Story & Motivation
-Google Street View imagery can change, get blurred, or disappear over time when roads are reconstructed or privacy requests are processed. Having a deep attachment to rural life and wanting to preserve the earliest 2022 Street View memories of my village roads without expensive cameras or paid software, I built **StreetView Studio** in collaboration with **Google Gemini**.
+Google Street View imagery can change, get blurred, or disappear over time when roads are reconstructed or privacy requests are processed. Having a deep attachment to rural life and wanting to preserve the earliest 2022 Street View memories of my village roads without expensive cameras or paid software, I built **StreetView Studio**.
 
 It turns any road stretch into a permanent, offline virtual road trip—complete with autopilot driving, compass-locked camera transitions, and a clean screenshot mode.
 
@@ -118,14 +117,13 @@ If you are unsure how to set this up on your specific device (Windows, Mac, Linu
 
 ---
 
-## Project Architecture & AI Handoff
-For developers or AI assistants looking to extend this project, please refer to [`ARCHITECTURE.md`](ARCHITECTURE.md) for the complete technical blueprint, REST API specifications, and known platform workarounds.
+## Project Architecture
+For developers looking to extend this project, refer to [`ARCHITECTURE.md`](ARCHITECTURE.md) for the technical blueprint, REST API contracts, and platform-specific packaging details.
 
 ---
 
 ## Credits & License
 - **Conceived, Designed & Built by:** **Md Sayeem Sheikh**
-- **AI Development Partner:** **Google Gemini** (architecture design, backend engine, and iterative debugging)
 - **Powered by:** Python Standard Library, [`streetlevel`](https://github.com), and [`Pannellum`](https://pannellum.org)
 - Licensed under the **MIT License** — free to use, modify, and share.
 - **Default Ambient Audio:** Royalty-free background track (`default_ambient.mp3`) by AtlasAudio
