@@ -85,7 +85,17 @@
       text-transform: uppercase;
     }
     .eyebrow::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 13px var(--green); }
-    h1 { margin: 14px 0 14px; font-size: clamp(2.6rem, 7vw, 5rem); line-height: 1.06; letter-spacing: -.065em; }
+    h1 {
+      margin: 14px 0 14px;
+      background: linear-gradient(180deg, #ffffff 30%, #a7f3d0 100%);
+      background-clip: text;
+      color: #fff;
+      font-size: clamp(2.6rem, 7vw, 5rem);
+      line-height: 1.06;
+      letter-spacing: -.065em;
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
     .eyebrow-separator { color: #73877b; letter-spacing: 0; }
     .eyebrow .version {
       display: inline-flex;
@@ -117,10 +127,81 @@
       transition: transform .2s ease, border-color .2s ease, background .2s ease;
     }
     .button:hover { transform: translateY(-2px); border-color: rgba(99, 230, 162, .4); background: rgba(255,255,255,.07); }
-    .button-primary { border-color: transparent; background: linear-gradient(135deg, #72efaa, #32c985); color: #062216; box-shadow: 0 8px 26px rgba(41, 195, 123, .19); }
-    .button-primary:hover { border-color: transparent; background: linear-gradient(135deg, #89f4b8, #42d891); }
+    .button-primary {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      border-width: 2.5px;
+      border-color: #10b981;
+      border-radius: 999px;
+      padding: 15px 30px;
+      background: #07140f;
+      color: #f8fafc;
+      font-size: 1.02rem;
+      box-shadow: 0 8px 26px rgba(16, 185, 129, .16);
+    }
+    .actions .button:not(.button-primary) { padding: 12px 20px; font-size: .92rem; }
+    .button-primary::before {
+      content: "";
+      position: absolute;
+      z-index: -2;
+      width: 220%;
+      aspect-ratio: 1;
+      left: -60%;
+      top: 50%;
+      border-radius: 50%;
+      background: conic-gradient(transparent 0deg 200deg, #34d399 250deg, #60a5fa 300deg, #fbbf24 340deg, transparent 360deg);
+      filter: drop-shadow(0 0 5px rgba(52, 211, 153, .85));
+      pointer-events: none;
+      transform: translateY(-50%) rotate(0deg);
+      animation: cta-orbit 3.2s linear infinite;
+    }
+    .button-primary::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 2px;
+      border-radius: inherit;
+      background: #07140f;
+      pointer-events: none;
+    }
+    .button-primary:hover {
+      border-color: #10b981;
+      background: #07140f;
+    }
+    .button-primary .arrow { color: #34d399; text-shadow: 0 0 10px rgba(52, 211, 153, .85); }
+    @keyframes cta-orbit {
+      to { transform: translateY(-50%) rotate(360deg); }
+    }
     .button .arrow { font-size: 1.15rem; line-height: 1; }
-    .hero-note { margin: 14px 0 0; color: #73877b; font-size: .81rem; }
+    .hero-note { display: grid; gap: 3px; margin: 16px 0 0; font-size: .84rem; }
+    .hero-trust { color: #cbd5e1; }
+    .hero-platforms { color: #94a3b8; font-size: .8rem; }
+    .how-it-works { padding: 0 0 38px; }
+    .step-flow {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 13px;
+      width: fit-content;
+      max-width: 100%;
+      margin: 0 auto;
+      padding: 12px 20px;
+      border: 1px solid rgba(99, 230, 162, .2);
+      border-radius: 999px;
+      background: rgba(15, 29, 26, .72);
+      box-shadow: 0 10px 32px rgba(0, 0, 0, .14);
+      list-style: none;
+    }
+    .step-flow li { color: #cbd5e1; font-size: .86rem; white-space: nowrap; }
+    .step-flow li span { margin-right: 5px; color: #34d399; font-size: .76rem; font-weight: 750; letter-spacing: .04em; }
+    .step-flow .step-arrow { color: #668075; font-size: .9rem; }
+    :root.has-scroll-reveal .reveal-item {
+      opacity: 0;
+      transform: translateY(14px);
+      transition: opacity .65s ease, transform .65s ease;
+    }
+    :root.has-scroll-reveal .reveal-item.is-visible { opacity: 1; transform: translateY(0); }
     section { padding: 70px 0; }
     .section-heading { max-width: 660px; margin: 0 auto 32px; text-align: center; }
     .section-kicker { color: var(--green); font-size: .75rem; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
@@ -249,6 +330,9 @@
       .nav-links a { flex: 0 0 auto; font-size: .78rem; }
       .hero { padding: 65px 0 52px; }
       section { padding: 52px 0; }
+      .how-it-works { padding: 0 0 30px; }
+      .step-flow { flex-direction: column; align-items: flex-start; gap: 7px; width: min(100%, 360px); border-radius: 20px; }
+      .step-flow .step-arrow { margin-left: 9px; transform: rotate(90deg); }
       .story { padding: 23px; }
       .feature { min-height: 0; padding: 19px; }
       .setup-card { padding: 20px; }
@@ -277,6 +361,7 @@
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+      .reveal-item { opacity: 1 !important; transform: none !important; transition: none !important; }
     }
   </style>
 </head>
@@ -311,11 +396,27 @@
           <a class="button" href="https://github.com/SM-SAYEEM/streetview-studio" target="_blank" rel="noopener noreferrer">View on GitHub <span aria-hidden="true">↗</span></a>
           <a class="button" href="https://github.com/SM-SAYEEM/streetview-studio/blob/main/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">User Guide <span aria-hidden="true">↗</span></a>
         </div>
-        <p class="hero-note">Free &amp; open source <span aria-hidden="true">·</span> Windows (x64), macOS, Linux &amp; Android Termux (Viewer-Only)</p>
+        <div class="hero-note">
+          <span class="hero-trust">Free &amp; open source <span aria-hidden="true">·</span> No account required <span aria-hidden="true">·</span> 100% local on your PC</span>
+          <span class="hero-platforms">Windows (x64) <span aria-hidden="true">·</span> macOS <span aria-hidden="true">·</span> Linux <span aria-hidden="true">·</span> Android Termux (Viewer-Only)</span>
+        </div>
       </div>
     </header>
 
-    <section id="story">
+    <section class="how-it-works reveal-item" aria-labelledby="how-it-works-title">
+      <div class="wrap">
+        <h2 class="sr-only" id="how-it-works-title">How it works</h2>
+        <ol class="step-flow">
+          <li><span>01.</span>Trace road route</li>
+          <li class="step-arrow" aria-hidden="true">→</li>
+          <li><span>02.</span>Pick years &amp; archive</li>
+          <li class="step-arrow" aria-hidden="true">→</li>
+          <li><span>03.</span>Drive offline anytime</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="reveal-item" id="story">
       <div class="wrap">
         <article class="story glass">
           <div>
@@ -329,7 +430,7 @@
       </div>
     </section>
 
-    <section id="features">
+    <section class="reveal-item" id="features">
       <div class="wrap">
         <div class="section-heading">
           <div class="section-kicker">Made for preserving places</div>
@@ -372,7 +473,7 @@
       </div>
     </section>
 
-    <section id="screenshots">
+    <section class="reveal-item" id="screenshots">
       <div class="wrap">
         <div class="section-heading">
           <div class="section-kicker">A closer look</div>
@@ -416,7 +517,7 @@
       </div>
     </section>
 
-    <section id="setup">
+    <section class="reveal-item" id="setup">
       <div class="wrap">
         <div class="section-heading">
           <div class="section-kicker">Up and running</div>
@@ -467,7 +568,7 @@
       </div>
     </section>
 
-    <section id="shortcuts">
+    <section class="reveal-item" id="shortcuts">
       <div class="wrap">
         <div class="section-heading">
           <div class="section-kicker">Keep your hands on the wheel</div>
@@ -642,8 +743,8 @@
         time += delta;
 
         for (const particle of particles) {
-          const homeX = particle.anchorX + Math.sin(time * 0.35 + particle.phase) * 3;
-          const homeY = particle.anchorY + Math.cos(time * 0.3 + particle.phase) * 3;
+          const homeX = particle.anchorX + Math.sin(time * 0.28 + particle.phase) * 18;
+          const homeY = particle.anchorY + Math.cos(time * 0.28 + particle.phase) * 14;
           let ax = (homeX - particle.x) * 9;
           let ay = (homeY - particle.y) * 9;
 
@@ -718,6 +819,23 @@
       }
       resize();
       updateAnimation();
+    })();
+  </script>
+  <script>
+    (() => {
+      const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+      const revealItems = document.querySelectorAll(".reveal-item");
+      if (motionPreference.matches || !("IntersectionObserver" in window) || !revealItems.length) return;
+
+      document.documentElement.classList.add("has-scroll-reveal");
+      const observer = new IntersectionObserver((entries, currentObserver) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          entry.target.classList.add("is-visible");
+          currentObserver.unobserve(entry.target);
+        }
+      });
+      revealItems.forEach((item) => observer.observe(item));
     })();
   </script>
   <script>
