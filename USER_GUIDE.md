@@ -1,8 +1,9 @@
-# StreetView Studio v4.1.0 — পূর্ণাঙ্গ ব্যবহারবিধি
+# StreetView Studio v4.1.1 — পূর্ণাঙ্গ ব্যবহারবিধি
 **প্রস্তুত করেছেন: Md Sayeem Sheikh**
 
 ## ১. নতুন কম্পিউটারে সেটআপ
-১. Windows 10/11 (64-bit / x64)-এ চালানোর জন্য v4.1.0 release থেকে প্রি-বিল্ট **[StreetViewStudio.exe](https://github.com/SM-SAYEEM/streetview-studio/releases/download/v4.1.0/StreetViewStudio.exe)** ডাউনলোড করুন।
+১. Windows 10/11 (64-bit / x64)-এ চালানোর জন্য v4.1.1 release থেকে প্রি-বিল্ট **[StreetViewStudio.exe](https://github.com/SM-SAYEEM/streetview-studio/releases/download/v4.1.1/StreetViewStudio.exe)** ডাউনলোড করুন।
+   > এই unsigned open-source PyInstaller `.exe` প্রথমবার চালু করার সময় Windows SmartScreen-এ “Windows protected your PC” সতর্কতা আসতে পারে। আপনি যদি ফাইলটি [অফিশিয়াল GitHub release](https://github.com/SM-SAYEEM/streetview-studio/releases/tag/v4.1.1) থেকে ডাউনলোড করে থাকেন, তাহলে **More info** নির্বাচন করে **Run anyway** চাপুন। Windows Defender সতর্কতা দেখালে বা ফাইলটি quarantine করলে, Windows Security → **Virus & threat protection** → **Protection history**-তে detection-টি পর্যালোচনা করুন; উৎস নিশ্চিত হওয়ার পরেই **Allow on device** বা **Restore** নির্বাচন করুন। Defender সম্পূর্ণভাবে বন্ধ করবেন না।
 ২. Source mode চালাতে **Python 3.8 বা নতুন সংস্করণ** ইনস্টল করুন এবং প্রজেক্ট ফোল্ডারে PowerShell খুলে dependency ইনস্টল করুন। `requirements.txt`-এ `streetlevel==0.13.0`-সহ ডেস্কটপ ডাউনলোডারের লাইব্রেরিগুলো আছে:
    ```powershell
    $env:PYFRPC_NOEXT="1"; python -m pip install -r requirements.txt

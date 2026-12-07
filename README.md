@@ -1,6 +1,6 @@
-# StreetView Studio v4.1.0
+# StreetView Studio v4.1.1
 
-![Version](https://img.shields.io/badge/version-v4.1.0-blue)
+![Version](https://img.shields.io/badge/version-v4.1.1-blue)
 
 An offline-first desktop web studio for archiving historical Google Street View 360° panoramas along any route at the resolution available for each panorama (up to 13K/16K) and exploring them in a browser-based virtual driving viewer.
 
@@ -21,7 +21,8 @@ It turns a saved road stretch into an offline virtual road trip with autopilot, 
 
 You do **not** need to know programming or Git to use this tool:
 
-1. **Windows 10/11 (64-bit / x64):** Download the pre-built **`StreetViewStudio.exe`** from [**v4.1.0**](https://github.com/SM-SAYEEM/streetview-studio/releases/tag/v4.1.0), then double-click it. The app opens in your browser automatically.
+1. **Windows 10/11 (64-bit / x64):** Download the pre-built **`StreetViewStudio.exe`** from [**v4.1.1**](https://github.com/SM-SAYEEM/streetview-studio/releases/tag/v4.1.1), then double-click it. The app opens in your browser automatically.
+   > Because this open-source PyInstaller executable is unsigned, Windows SmartScreen may show “Windows protected your PC” on first launch. If you downloaded it from the [official GitHub release](https://github.com/SM-SAYEEM/streetview-studio/releases/tag/v4.1.1), choose **More info** → **Run anyway**. Windows Defender may also flag or quarantine a new build; in Windows Security → **Virus & threat protection** → **Protection history**, review the detection and choose **Allow on device** or **Restore** only after confirming the file came from the official release. Do not disable Defender globally.
 2. **Run from source:** Download **`Source code (zip)`** from the [**Releases page**](https://github.com/SM-SAYEEM/streetview-studio/releases), or use **Code -> Download ZIP** on the [repository home page](https://github.com/SM-SAYEEM/streetview-studio), then extract it anywhere on your PC.
 3. **Install Python:** For source mode, install **Python 3.8+** *(make sure to check **"Add python.exe to PATH"** during installation)*.
 4. **Install Desktop Source Dependencies:** `requirements.txt` pins `streetlevel==0.13.0` and lists the downloader dependencies. On Windows PowerShell, from the project folder run:

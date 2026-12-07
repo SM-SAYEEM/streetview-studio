@@ -233,7 +233,13 @@ btnDownload.addEventListener('click', async () => {
         const res = await fetch('/api/download', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, start_link: startLink, end_link: endLink, limit })
+            body: JSON.stringify({
+                name,
+                start_link: startLink,
+                end_link: endLink,
+                limit,
+                note: document.getElementById('route-note').value.trim()
+            })
         });
         const data = await readJsonResponse(res);
 
@@ -1447,6 +1453,9 @@ function renderTours(tours, offloaded = []) {
             stats.appendChild(link);
         }
         meta.appendChild(stats);
+        if (typeof t.note === 'string' && t.note.trim()) {
+            meta.appendChild(el('div', 'tour-note', `Note: ${t.note.trim()}`));
+        }
         if (isOffloaded) {
             if (t.backup_note) meta.appendChild(el('p', 'offloaded-detail', `Backup: ${t.backup_note}`));
             if (t.offloaded_at) meta.appendChild(el('p', 'offloaded-detail', `Offloaded ${t.offloaded_at}`));
@@ -1538,6 +1547,10 @@ function buildMenuItems(t, currentJobActive, moreButton) {
             { label: 'Folder', ...notOnDisk },
             { label: 'Rename', ...notOnDisk },
             {
+                label: 'Edit route note…',
+                onSelect: () => editRouteNote(t)
+            },
+            {
                 label: 'Edit backup note…',
                 onSelect: () => editBackupNote(t)
             },
@@ -1595,6 +1608,10 @@ function buildMenuItems(t, currentJobActive, moreButton) {
             onSelect: () => renameTour(t.name)
         }
     );
+    items.push({
+        label: 'Edit route note…',
+        onSelect: () => editRouteNote(t)
+    });
     if (t.capture_year != null) {
         items.push({
             label: 'Update / Check New Years',
@@ -1616,6 +1633,29 @@ function buildMenuItems(t, currentJobActive, moreButton) {
         }
     );
     return items;
+}
+
+async function editRouteNote(t) {
+    const note = prompt('Route note (up to 1000 characters):', t.note || '');
+    if (note === null) return;
+    if (note.length > 1000) {
+        alert('Route notes must be 1000 characters or fewer.');
+        return;
+    }
+    try {
+        const response = await fetch('/api/catalog/note', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key: t.name, note })
+        });
+        const data = await readJsonResponse(response);
+        if (!response.ok || !data.ok) {
+            throw new Error(data.error || `Could not update route note (HTTP ${response.status}).`);
+        }
+        await loadTours();
+    } catch (error) {
+        alert(error.message || 'Could not update route note.');
+    }
 }
 
 async function editBackupNote(t) {

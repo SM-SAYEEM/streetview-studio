@@ -1,5 +1,5 @@
 """Card G1. One place for the app version and for stamping tour_info.json at WRITE time only."""
-APP_VERSION = "4.1.0"
+APP_VERSION = "4.1.1"
 TOUR_INFO_SCHEMA_VERSION = 1      # additive optional fields do NOT bump this
 PINNED_STREETLEVEL = "0.13.0"
 

@@ -484,6 +484,72 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual((response.response[1], response.response[0]["code"]), (409, "job_active"))
         self.assertTrue(os.path.isfile(cc.catalog_path(self.dir)))
 
+    def test_tour_listing_includes_sidecar_note_catalog_fallback_and_empty_default(self):
+        add_disk_tour(
+            self.dir, "SidecarNote",
+            info={"place_name": "Sidecar", "note": "from tour_info"}
+        )
+        add_disk_tour(
+            self.dir, "CatalogFallback",
+            info={"place_name": "Catalog Fallback"}
+        )
+        add_disk_tour(self.dir, "NoNote")
+        catalog = cc.empty_catalog()
+        catalog["entries"] = [
+            entry("SidecarNote", note="stale catalog note"),
+            entry("CatalogFallback", note="from catalog")
+        ]
+        cc.save_catalog(self.dir, catalog)
+
+        listing = self.request("/api/tours", method="GET")
+        self.assertEqual(listing.response[1], 200)
+        tours = {tour["name"]: tour for tour in listing.response[0]["tours"]}
+        self.assertEqual(set(tours), {"SidecarNote", "CatalogFallback", "NoNote"})
+        self.assertEqual(tours["SidecarNote"]["note"], "from tour_info")
+        self.assertEqual(tours["CatalogFallback"]["note"], "from catalog")
+        self.assertEqual(tours["NoNote"]["note"], "")
+        self.assertTrue(all("note" in tour for tour in tours.values()))
+
+    def test_new_current_download_saves_note_in_tour_info_and_catalog(self):
+        tour_name = "Current_Note"
+        tour_path = os.path.join(self.dir, tour_name)
+
+        def finish_download(status, cancel, name, path, panos, **kwargs):
+            self.assertEqual(kwargs["current_plan_info"]["note"], "new route note")
+            os.makedirs(path)
+            server.write_json_atomic(
+                os.path.join(path, "tour_data.json"),
+                [{"id": "p1", "file": "pano_001.jpg", "lat": 23.1, "lon": 90.2}]
+            )
+            server.write_json_atomic(
+                os.path.join(path, "tour_info.json"),
+                kwargs["current_plan_info"]
+            )
+
+        with patch.object(server, "TOURS_DIR", self.dir), \
+                patch.object(
+                    server, "background_download_worker", side_effect=finish_download
+                ):
+            server.download_worker(
+                {"counts": {"done": 0, "unavailable": 0, "failed": 0, "skipped": 0},
+                 "finished_tours": []},
+                threading.Event(),
+                tour_name,
+                tour_path,
+                [],
+                "",
+                "",
+                (23.1, 90.2),
+                (23.2, 90.3),
+                "new route note"
+            )
+
+        with open(os.path.join(tour_path, "tour_info.json"), encoding="utf-8") as file:
+            self.assertEqual(json.load(file)["note"], "new route note")
+        catalog, status = cc.load_catalog(self.dir)
+        self.assertEqual(status, "ok")
+        self.assertEqual(cc.find_entry(catalog, tour_name)["note"], "new route note")
+
     def test_sync_listing_dirty_offloaded_restore_and_note_preservation(self):
         add_disk_tour(
             self.dir, "Village_Road__2022",
@@ -537,7 +603,6 @@ class EndpointTests(unittest.TestCase):
         )
         self.assertIn("place_key", listing["offloaded"][0])
         self.assertEqual(os.stat(catalog_path).st_mtime_ns, note_mtime)
-
         add_disk_tour(self.dir, "Legacy")
         offloaded = self.request(
             "/api/tour/remove",
@@ -553,6 +618,33 @@ class EndpointTests(unittest.TestCase):
         self.assertIsNone(legacy_entry["offloaded_at"])
         self.assertIsNotNone(legacy_entry["restored_at"])
         self.assertEqual(cc.find_entry(catalog, "Village_Road__2022")["backup_note"], "Cloud archive")
+
+    def test_updating_on_disk_route_note_updates_catalog_and_tour_info_only(self):
+        tour_name = "Village_Road__2022"
+        tour_path = add_disk_tour(
+            self.dir,
+            tour_name,
+            data=[{"id": "p1", "file": "pano_001.jpg", "lat": 23.1, "lon": 90.2}],
+            info={"capture_year": 2022, "place_name": "Village Road", "note": "Old note"}
+        )
+        self.request("/api/catalog/sync", {})
+        data_path = os.path.join(tour_path, "tour_data.json")
+        with open(data_path, "rb") as file:
+            original_tour_data = file.read()
+
+        updated = self.request(
+            "/api/catalog/note",
+            {"key": tour_name, "note": "New route note"}
+        )
+        self.assertEqual(updated.response, ({"ok": True}, 200))
+
+        catalog, status = cc.load_catalog(self.dir)
+        self.assertEqual(status, "ok")
+        self.assertEqual(cc.find_entry(catalog, tour_name)["note"], "New route note")
+        with open(os.path.join(tour_path, "tour_info.json"), encoding="utf-8") as file:
+            self.assertEqual(json.load(file)["note"], "New route note")
+        with open(data_path, "rb") as file:
+            self.assertEqual(file.read(), original_tour_data)
 
     def test_damaged_sync_returns_409_without_changing_bytes(self):
         path = cc.catalog_path(self.dir)
@@ -652,6 +744,26 @@ class EndpointTests(unittest.TestCase):
                 {"key": "Offloaded", "backup_note": "text"}
             )
         self.assertEqual((response.response[1], response.response[0]["code"]), (409, "job_active"))
+
+    def test_route_note_can_be_edited_for_offloaded_tour(self):
+        catalog = cc.empty_catalog()
+        catalog["entries"].append(
+            entry("Offloaded", note="old route note", backup_note="backup location")
+        )
+        cc.save_catalog(self.dir, catalog)
+
+        response = self.request(
+            "/api/catalog/note",
+            {"key": "Offloaded", "note": "new route note"}
+        )
+
+        self.assertEqual(response.response, ({"ok": True}, 200))
+        catalog, status = cc.load_catalog(self.dir)
+        self.assertEqual(status, "ok")
+        saved = cc.find_entry(catalog, "Offloaded")
+        self.assertEqual(saved["note"], "new route note")
+        self.assertEqual(saved["backup_note"], "backup location")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "Offloaded")))
 
     def test_tour_removal_validation_and_symlink_guard(self):
         tour = add_disk_tour(self.dir, "Safe")

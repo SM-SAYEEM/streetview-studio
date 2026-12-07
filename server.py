@@ -1902,7 +1902,7 @@ def history_resume_worker(status, cancel, tour_name, tour_path):
 
 
 def download_worker(status, cancel, tour_name, tour_path, pano_list,
-                    start_link, end_link, start_point, end_point):
+                    start_link, end_link, start_point, end_point, note=""):
     items = []
     route = []
     for route_index, pano in enumerate(pano_list):
@@ -1927,6 +1927,7 @@ def download_worker(status, cancel, tour_name, tour_path, pano_list,
     tour_info = {
         "capture_year": None,
         "place_name": tour_name,
+        "note": note,
         "state": "downloading",
         "start": {
             "lat": start_point[0], "lon": start_point[1], "link": start_link
@@ -1939,10 +1940,13 @@ def download_worker(status, cancel, tour_name, tour_path, pano_list,
         "items": items,
     }
     version_info.stamp_info(tour_info)
-    background_download_worker(
-        status, cancel, tour_name, tour_path, pano_list,
-        current_plan_info=tour_info
-    )
+    try:
+        background_download_worker(
+            status, cancel, tour_name, tour_path, pano_list,
+            current_plan_info=tour_info
+        )
+    finally:
+        catalog_refresh(tour_name)
 
 
 def background_download_worker(status, cancel, tour_name, tour_path, pano_list,
@@ -2605,10 +2609,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
         key, error = request_utils.text_field(payload, "key", max_len=200)
         if error or not catalog_core.valid_key(key):
             return self.catalog_error(error or "Invalid catalog key.", "invalid_key", 400)
-        if "backup_note" not in payload:
-            return self.catalog_error("'backup_note' is required.", "invalid_note", 400)
-        backup_note, error = request_utils.text_field(
-            payload, "backup_note", max_len=1000, required=False
+        is_route_note = "note" in payload
+        if is_route_note == ("backup_note" in payload):
+            return self.catalog_error(
+                "Provide either 'note' or 'backup_note'.", "invalid_note", 400
+            )
+        note_field = "note" if is_route_note else "backup_note"
+        note, error = request_utils.text_field(
+            payload, note_field, max_len=1000, required=False
         )
         if error:
             return self.catalog_error(error, "invalid_note", 400)
@@ -2622,8 +2630,54 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 entry = catalog_core.find_entry(catalog, key)
                 if entry is None:
                     return self.catalog_error("Catalog entry not found.", "not_in_catalog", 404)
-                if entry.get("backup_note") != backup_note:
-                    entry["backup_note"] = backup_note
+                if is_route_note:
+                    try:
+                        tour_path = safe_tour_path(key)
+                    except ValueError as path_error:
+                        return self.catalog_error(str(path_error), "invalid_key", 400)
+                    original_info = None
+                    info_changed = False
+                    info_path = os.path.join(tour_path, "tour_info.json")
+                    if os.path.isdir(tour_path) and os.path.isfile(info_path):
+                        try:
+                            original_info = load_tour_info(tour_path)
+                        except (OSError, UnicodeError, ValueError) as info_error:
+                            return self.catalog_error(
+                                f"Could not read tour metadata: {info_error}",
+                                "note_failed",
+                                500
+                            )
+                        if original_info.get("note", "") != note:
+                            updated_info = copy.deepcopy(original_info)
+                            updated_info["note"] = note
+                            try:
+                                write_json_atomic(info_path, updated_info)
+                                info_changed = True
+                            except OSError as save_error:
+                                return self.catalog_error(
+                                    f"Could not save tour metadata: {save_error}",
+                                    "note_failed",
+                                    500
+                                )
+                    catalog_changed = entry.get("note", "") != note
+                    if catalog_changed:
+                        entry["note"] = note
+                    if info_changed or catalog_changed:
+                        try:
+                            catalog_core.save_catalog(TOURS_DIR, catalog)
+                        except OSError as save_error:
+                            rollback_error = None
+                            if info_changed:
+                                try:
+                                    write_json_atomic(info_path, original_info)
+                                except OSError as error:
+                                    rollback_error = error
+                            message = f"Could not save catalog: {save_error}"
+                            if rollback_error:
+                                message += f" Tour metadata rollback also failed: {rollback_error}"
+                            return self.catalog_error(message, "note_failed", 500)
+                elif entry.get("backup_note") != note:
+                    entry["backup_note"] = note
                     try:
                         catalog_core.save_catalog(TOURS_DIR, catalog)
                     except OSError as save_error:
@@ -3046,9 +3100,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     tour["capture_year"] = capture_year
                     if not isinstance(tour.get("place_name"), str) or not tour["place_name"].strip():
                         tour["place_name"] = tour_base_name(name).replace("_", " ").strip()
-                tours.append(tour)
 
                 note = tour_info.get("note")
+                if not isinstance(note, str) or not note.strip():
+                    catalog_entry = catalog_core.find_entry(catalog, name)
+                    note = catalog_entry.get("note", "") if catalog_entry else ""
                 tour["note"] = note[:500] if isinstance(note, str) else ""
                 tour["offloaded"] = False
                 try:
@@ -3059,6 +3115,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 except (OSError, ValueError, TypeError, KeyError) as error:
                     tour["place_key"] = ""
                     LOGGER.warning("Could not build catalog entry for %s: %s", name, error)
+                tours.append(tour)
 
             offloaded = []
             for entry in catalog_core.split_library(catalog, on_disk_names):
@@ -3669,6 +3726,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
             (e_lat, e_lon), error = parse_point_link(payload.get("end_link", ""), "End")
             if error:
                 return self.send_json({"ok": False, "error": error}, 400)
+            note = payload.get("note", "")
+            if note is None:
+                note = ""
+            if not isinstance(note, str) or len(note) > 1000:
+                return self.send_json({
+                    "ok": False,
+                    "error": "Route note must be text of at most 1000 characters."
+                }, 400)
             try:
                 limit = int(payload.get("limit", 50))
             except (TypeError, ValueError):
@@ -3694,7 +3759,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 download_worker(
                     status, cancel, tour_name, tour_path, panos,
                     payload.get("start_link", ""), payload.get("end_link", ""),
-                    (s_lat, s_lon), (e_lat, e_lon)
+                    (s_lat, s_lon), (e_lat, e_lon), note
                 )
 
             if not jobs.start_job("download", tour_name, work):

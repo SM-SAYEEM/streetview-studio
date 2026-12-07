@@ -43,6 +43,7 @@ a.btn { text-decoration: none; }
     border-radius: 8px; border: 1px solid var(--border); background: #0c0e14; color: var(--text); }
 .library-count { color: var(--muted); font-size: 12px; }
 .tour-item.is-offloaded { opacity: 0.85; border-style: dashed; }
+.tour-note { margin-top: 6px; color: #cbd5e1; font-size: 12px; overflow-wrap: anywhere; }
 .tour-quality-indicator, .tour-copy-indicator {
     display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 10px; font-size: 11px;
 }
