@@ -32,6 +32,7 @@
 ৩. বর্তমান imagery ডাউনলোড করতে **Download Current Imagery** ব্যবহার করুন। ঐতিহাসিক capture পাওয়া গেলে বছর নির্বাচন করে **Download Selected Years** চাপুন।
 যদি **Download Current Imagery** মাঝপথে থেমে যায়, ট্যুরে **Resume / Repair**-এর পাশাপাশি **Extend (+)**-ও দেখা যাবে।
 ৪. Zoom 5 হলো সর্বোচ্চ মানের পছন্দ; তবে প্রতিটি panorama-তে Google-এর দেওয়া সর্বোচ্চ tier পর্যন্তই নামানো যায়। Zoom 5 সাধারণত 13K/16K পর্যন্ত হতে পারে, যদি panorama-তে সেই resolution থাকে। Zoom 4 প্রায় 6K এবং Zoom 3 প্রায় 3K; কম tier-এ জায়গা কম লাগে।
+আপনি on-disk tour card-এর **⋯** মেনু থেকে **Edit backup note…** বেছে backup note সেট করতে পারবেন; নোট থাকলে কার্ডে **Backed up ✓** badge দেখা যাবে।
 
 ## ৬. ট্যুর লাইব্রেরি, `⋯` মেনু ও Catalog
 - লাইব্রেরির search box-এ জায়গার নাম, বছর, route note বা backup note লিখলে সঙ্গে সঙ্গে ফলাফল ফিল্টার হয়। বাংলা অঙ্ক ও ইংরেজি অঙ্ক—দুইভাবেই বছর খুঁজতে পারো। Place group সংকুচিত/খোলা যায়।

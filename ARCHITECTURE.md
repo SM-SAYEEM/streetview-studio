@@ -127,7 +127,7 @@ The API is served by `server.py` on loopback. JSON responses use explicit status
 | --- | --- |
 | `GET /api/ping` | Returns application identity and version for local-instance detection. |
 | `GET /api/config` | Returns effective configuration. |
-| `GET /api/tours` | Returns on-disk tours, derived offloaded catalog entries, file sizes, metadata, and catalog status. |
+| `GET /api/tours` | Returns on-disk tours (including their catalog `backup_note`), derived offloaded catalog entries, file sizes, metadata, and catalog status. |
 | `GET /api/status` | Returns the active/completed job snapshot, progress and result counts, and available bytes. |
 | `GET /api/backgrounds` | Lists valid dashboard background images. |
 | `GET /api/audio` | Lists audio tracks and the selected track. |
@@ -160,7 +160,7 @@ The API is served by `server.py` on loopback. JSON responses use explicit status
 | `POST /api/catalog/sync` | Synchronizes catalog metadata with on-disk tours. |
 | `POST /api/catalog/repair` | Moves a damaged catalog aside and creates a valid catalog. |
 | `POST /api/catalog/import` | Validates and merges imported catalog entries; local entries take precedence. |
-| `POST /api/catalog/note` | Updates an offloaded-tour backup note, or updates an on-disk route note in the catalog and `tour_info.json` when present. |
+| `POST /api/catalog/note` | Updates a backup note on an offloaded or on-disk tour; also updates an on-disk route note in the catalog and `tour_info.json` when present. |
 | `POST /api/view-copies` | Starts a cancellable job to create missing reduced-width viewing copies. |
 | `POST /api/delete-view-copies` | Removes viewing copies and clears their metadata. |
 | `POST /api/upload-audio` | Uploads a bounded `.mp3`, `.ogg`, or `.wav` file. |

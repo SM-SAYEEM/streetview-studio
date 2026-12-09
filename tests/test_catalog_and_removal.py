@@ -496,7 +496,7 @@ class EndpointTests(unittest.TestCase):
         add_disk_tour(self.dir, "NoNote")
         catalog = cc.empty_catalog()
         catalog["entries"] = [
-            entry("SidecarNote", note="stale catalog note"),
+            entry("SidecarNote", note="stale catalog note", backup_note="Google Drive"),
             entry("CatalogFallback", note="from catalog")
         ]
         cc.save_catalog(self.dir, catalog)
@@ -508,7 +508,11 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(tours["SidecarNote"]["note"], "from tour_info")
         self.assertEqual(tours["CatalogFallback"]["note"], "from catalog")
         self.assertEqual(tours["NoNote"]["note"], "")
+        self.assertEqual(tours["SidecarNote"]["backup_note"], "Google Drive")
+        self.assertEqual(tours["CatalogFallback"]["backup_note"], "")
+        self.assertEqual(tours["NoNote"]["backup_note"], "")
         self.assertTrue(all("note" in tour for tour in tours.values()))
+        self.assertTrue(all("backup_note" in tour for tour in tours.values()))
 
     def test_new_current_download_preserves_display_name_and_saves_note(self):
         tour_name = "Bhanga_Bazar_to_Bari"

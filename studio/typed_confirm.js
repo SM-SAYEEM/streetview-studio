@@ -25,6 +25,7 @@
             if (options.withNote) {
                 const label = document.createElement('label'); label.className = 'typed-confirm-label'; label.textContent = options.withNote;
                 noteInput = document.createElement('input'); noteInput.type = 'text'; noteInput.maxLength = 1000; noteInput.autocomplete = 'off';
+                noteInput.value = typeof options.noteValue === 'string' ? options.noteValue : '';
                 label.appendChild(noteInput); card.appendChild(label);
             }
             const label = document.createElement('label'); label.className = 'typed-confirm-label';

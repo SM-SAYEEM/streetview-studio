@@ -1418,7 +1418,7 @@ function renderTours(tours, offloaded = []) {
         );
         const cardTitle = isYearTour
             ? `${t.place_name || fallbackName} — ${t.capture_year}`
-            : (isOffloaded ? t.key : t.name);
+            : (isOffloaded ? t.key : (t.place_name || t.name));
         meta.appendChild(el('h3', '', cardTitle));
         if (isOffloaded) {
             meta.appendChild(el('span', 'badge-offloaded', 'Offloaded / Not on Disk'));
@@ -1443,6 +1443,9 @@ function renderTours(tours, offloaded = []) {
         if (t.has_view_copies === true || t.view_copies_complete === true) {
             stats.appendChild(el('span', 'tour-copy-indicator', '8K Copy ✓'));
         }
+        if (!isOffloaded && typeof t.backup_note === 'string' && t.backup_note.trim()) {
+            stats.appendChild(el('span', 'badge-backed-up', 'Backed up ✓'));
+        }
         if (!isOffloaded && t.end_lat != null && t.end_lon != null) {
             const link = el('a', '', 'View End Point on Map ↗');
             link.href = `https://www.google.com/maps/@${Number(t.end_lat)},${Number(t.end_lon)},3a,75y,0h,90t/data=!3m6!1e1!3m4!1s!2e0!7i16384!8i8192`;
@@ -1455,6 +1458,9 @@ function renderTours(tours, offloaded = []) {
         meta.appendChild(stats);
         if (typeof t.note === 'string' && t.note.trim()) {
             meta.appendChild(el('div', 'tour-note', `Note: ${t.note.trim()}`));
+        }
+        if (!isOffloaded && typeof t.backup_note === 'string' && t.backup_note.trim()) {
+            meta.appendChild(el('div', 'tour-note', `Backup: ${t.backup_note.trim()}`));
         }
         if (isOffloaded) {
             if (t.backup_note) meta.appendChild(el('p', 'offloaded-detail', `Backup: ${t.backup_note}`));
@@ -1605,12 +1611,25 @@ function buildMenuItems(t, currentJobActive, moreButton) {
         },
         {
             label: 'Rename',
-            onSelect: () => renameTour(t.name)
+            onSelect: () => {
+                const sourceName = typeof t.place_name === 'string' && t.place_name.trim()
+                    ? t.place_name
+                    : t.displayName || t.name || t.key || '';
+                const displayName = String(sourceName)
+                    .replace(/__\d{4}$/, '')
+                    .replace(/_/g, ' ')
+                    .trim();
+                renameTour(t.name, displayName);
+            }
         }
     );
     items.push({
         label: 'Edit route note…',
         onSelect: () => editRouteNote(t)
+    });
+    items.push({
+        label: 'Edit backup note…',
+        onSelect: () => editBackupNote(t)
     });
     if (t.capture_year != null) {
         items.push({
@@ -1669,7 +1688,7 @@ async function editBackupNote(t) {
         const response = await fetch('/api/catalog/note', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key: t.key, backup_note: note })
+            body: JSON.stringify({ key: t.key || t.name, backup_note: note })
         });
         const data = await readJsonResponse(response);
         if (!response.ok || !data.ok) {
@@ -1814,6 +1833,7 @@ async function requestRemoval(t) {
             ],
             phrase: 'DELETE TOUR',
             withNote: 'Where is your backup? (optional)',
+            noteValue: t.backup_note || '',
             confirmLabel: 'Offload (remove from disk)'
         });
     } else if (action === 'delete') {
@@ -2016,9 +2036,9 @@ function updateExtendTargetLabel() {
 
 document.getElementById('extend-direction').addEventListener('change', updateExtendTargetLabel);
 
-async function renameTour(oldName) {
-    const newName = prompt("Enter new name for this tour:", oldName);
-    if (!newName || newName.trim() === oldName) return;
+async function renameTour(oldName, displayName = oldName) {
+    const newName = prompt("Enter new name for this tour:", displayName);
+    if (!newName || newName.trim() === displayName) return;
 
     const res = await fetch('/api/rename', {
         method: 'POST',

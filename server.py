@@ -3084,6 +3084,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     "needs_view_copies": needs_view_copies,
                     "zoom_level": zoom_level
                 }
+                catalog_entry = catalog_core.find_entry(catalog, name)
+                backup_note = catalog_entry.get("backup_note", "") if catalog_entry else ""
+                tour["backup_note"] = backup_note if isinstance(backup_note, str) else ""
                 for field in ("capture_year", "place_name", "state"):
                     if field in tour_info:
                         tour[field] = tour_info[field]
@@ -3105,7 +3108,6 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
                 note = tour_info.get("note")
                 if not isinstance(note, str) or not note.strip():
-                    catalog_entry = catalog_core.find_entry(catalog, name)
                     note = catalog_entry.get("note", "") if catalog_entry else ""
                 tour["note"] = note[:500] if isinstance(note, str) else ""
                 tour["offloaded"] = False
