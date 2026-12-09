@@ -172,6 +172,9 @@ def sanitize_folder_name(name):
     clean = re.sub(r'[\\/*?:"<>|]', "", name).strip(". ")
     return clean.replace(" ", "_") if clean else "Untitled_Tour"
 
+def clean_place_name(name):
+    return re.sub(r"(?:__|\s+—\s*)\d{4}$", "", name.strip()).strip()
+
 def safe_tour_path(name):
     """A tour folder must be a direct child of TOURS_DIR."""
     root = os.path.realpath(TOURS_DIR)
@@ -284,6 +287,16 @@ def load_tour_info(tour_path):
     if not isinstance(info, dict):
         raise ValueError("Tour info must be a JSON object.")
     return info
+
+def read_tour_data(tour_path):
+    data_path = os.path.join(tour_path, "tour_data.json")
+    if not os.path.isfile(data_path):
+        return []
+    with open(data_path, "r", encoding="utf-8") as data_file:
+        data = json.load(data_file)
+    if not isinstance(data, list):
+        raise ValueError("Tour data must be a JSON list.")
+    return data
 
 def stamp_tour_folder(tour_path):
     try:
@@ -648,20 +661,6 @@ def catalog_refresh(name):
         return True
     except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
         LOGGER.warning("Catalog refresh failed for %s: %s", name, error)
-        return False
-
-def catalog_rename_entry(old_name, new_name):
-    try:
-        with catalog_core.CATALOG_LOCK:
-            catalog, status = catalog_core.load_catalog(TOURS_DIR)
-            if status == "damaged":
-                LOGGER.warning("Catalog rename skipped because catalog.json is damaged")
-                return False
-            if catalog_core.rename_entry(catalog, old_name, new_name):
-                catalog_core.save_catalog(TOURS_DIR, catalog)
-        return True
-    except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
-        LOGGER.warning("Catalog rename failed for %s: %s", old_name, error)
         return False
 
 def tours_share_place(first_name, first_info, second_name, second_info):
@@ -1902,7 +1901,8 @@ def history_resume_worker(status, cancel, tour_name, tour_path):
 
 
 def download_worker(status, cancel, tour_name, tour_path, pano_list,
-                    start_link, end_link, start_point, end_point, note=""):
+                    start_link, end_link, start_point, end_point, note="",
+                    place_name=None):
     items = []
     route = []
     for route_index, pano in enumerate(pano_list):
@@ -1926,7 +1926,9 @@ def download_worker(status, cancel, tour_name, tour_path, pano_list,
 
     tour_info = {
         "capture_year": None,
-        "place_name": tour_name,
+        "place_name": clean_place_name(
+            place_name if isinstance(place_name, str) else tour_name.replace("_", " ")
+        ),
         "note": note,
         "state": "downloading",
         "start": {
@@ -3719,7 +3721,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
             })
 
         elif parsed.path == "/api/download":
-            tour_name = sanitize_folder_name(payload.get("name", ""))
+            requested_name = payload.get("name", "")
+            if not isinstance(requested_name, str) or not requested_name.strip():
+                return self.send_json({"ok": False, "error": "A place name is required."}, 400)
+            place_name = clean_place_name(requested_name)
+            if not place_name:
+                return self.send_json({"ok": False, "error": "A place name is required."}, 400)
+            tour_name = sanitize_folder_name(place_name)
             (s_lat, s_lon), error = parse_point_link(payload.get("start_link", ""), "Start")
             if error:
                 return self.send_json({"ok": False, "error": error}, 400)
@@ -3759,7 +3767,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 download_worker(
                     status, cancel, tour_name, tour_path, panos,
                     payload.get("start_link", ""), payload.get("end_link", ""),
-                    (s_lat, s_lon), (e_lat, e_lon), note
+                    (s_lat, s_lon), (e_lat, e_lon), note,
+                    place_name=place_name
                 )
 
             if not jobs.start_job("download", tour_name, work):
@@ -3911,27 +3920,108 @@ class StudioHandler(SimpleHTTPRequestHandler):
             old_name, error = request_utils.text_field(payload, "old_name")
             if error:
                 return self.send_json({"ok": False, "error": error}, 400)
-            new_name, error = request_utils.text_field(payload, "new_name")
+            requested_name, error = request_utils.text_field(payload, "new_name")
             if error:
                 return self.send_json({"ok": False, "error": error}, 400)
-            new_name = sanitize_folder_name(new_name)
+            place_name = clean_place_name(requested_name)
+            if not place_name:
+                return self.send_json({"ok": False, "error": "A place name is required."}, 400)
             with jobs.JOB_LOCK:
                 if jobs.job_status["active"]:
                     return self.send_json({"ok": False, "error": "Wait for the running job to finish."}, 409)
-                _, catalog_state = catalog_status()
-                if catalog_state == "damaged":
-                    return self.catalog_error(
-                        "The catalog is damaged.", "catalog_damaged", 409
-                    )
                 try:
-                    old_path, new_path = safe_tour_path(old_name), safe_tour_path(new_name)
+                    old_path = safe_tour_path(old_name)
                 except ValueError:
                     return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
-                if not os.path.exists(old_path) or os.path.exists(new_path):
-                    return self.send_json({"ok": False, "error": "Invalid name or destination already exists."}, 400)
-                os.rename(old_path, new_path)
-                catalog_rename_entry(old_name, new_name)
-                catalog_refresh(new_name)
+                if not os.path.isdir(old_path):
+                    return self.send_json({"ok": False, "error": "Tour folder not found."}, 404)
+
+                info_path = os.path.join(old_path, "tour_info.json")
+                had_info = os.path.isfile(info_path)
+                try:
+                    info = load_tour_info(old_path)
+                    capture_year = tour_capture_year(
+                        old_name, info, read_tour_data(old_path)
+                    )
+                except (OSError, UnicodeError, ValueError) as error:
+                    return self.send_json({"ok": False, "error": str(error)}, 409)
+                folder_name = sanitize_folder_name(place_name)
+                if capture_year is not None:
+                    folder_name += f"__{capture_year}"
+                try:
+                    new_path = safe_tour_path(folder_name)
+                except ValueError:
+                    return self.send_json({"ok": False, "error": "Invalid tour name."}, 400)
+
+                same_folder = os.path.normcase(os.path.realpath(old_path)) == \
+                    os.path.normcase(os.path.realpath(new_path))
+                if not same_folder and os.path.exists(new_path):
+                    return self.send_json(
+                        {"ok": False, "error": "Invalid name or destination already exists."},
+                        400
+                    )
+
+                try:
+                    with catalog_core.CATALOG_LOCK:
+                        catalog, catalog_state = catalog_core.load_catalog(TOURS_DIR)
+                        if catalog_state == "damaged":
+                            return self.catalog_error(
+                                "The catalog is damaged.", "catalog_damaged", 409
+                            )
+                        old_entry = catalog_core.find_entry(catalog, old_name)
+                        destination_entry = catalog_core.find_entry(catalog, folder_name)
+                        if destination_entry is not None and destination_entry is not old_entry:
+                            return self.send_json({
+                                "ok": False,
+                                "error": "A catalog entry already uses that tour name."
+                            }, 409)
+
+                        original_info = copy.deepcopy(info)
+                        moved = False
+                        try:
+                            if not same_folder:
+                                os.rename(old_path, new_path)
+                                moved = True
+                            if had_info:
+                                info["place_name"] = place_name
+                                write_json_atomic(
+                                    os.path.join(new_path, "tour_info.json"), info
+                                )
+                            catalog_core.rename_entry(
+                                catalog, old_name, folder_name, place_name
+                            )
+                            refreshed = read_catalog_entry(folder_name, new_path)
+                            refreshed["place_name"] = place_name
+                            catalog_core.upsert_seen_on_disk(catalog, refreshed)
+                            catalog_core.save_catalog(TOURS_DIR, catalog)
+                        except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
+                            rollback_errors = []
+                            if had_info and os.path.isdir(new_path):
+                                try:
+                                    write_json_atomic(
+                                        os.path.join(new_path, "tour_info.json"),
+                                        original_info
+                                    )
+                                except (OSError, UnicodeError, TypeError, ValueError) as rollback_error:
+                                    rollback_errors.append(str(rollback_error))
+                            if moved:
+                                try:
+                                    os.rename(new_path, old_path)
+                                except OSError as rollback_error:
+                                    rollback_errors.append(str(rollback_error))
+                            detail = str(error)
+                            if rollback_errors:
+                                detail += " Rollback also failed: " + "; ".join(rollback_errors)
+                            LOGGER.error("Tour rename failed for %s: %s", old_name, detail)
+                            return self.send_json({
+                                "ok": False,
+                                "error": f"Could not synchronize tour rename: {detail}"
+                            }, 500)
+                except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
+                    LOGGER.warning("Tour rename failed for %s: %s", old_name, error)
+                    return self.send_json({
+                        "ok": False, "error": f"Could not rename tour: {error}"
+                    }, 500)
                 self.send_json({"ok": True})
 
         elif parsed.path == "/api/open-folder":

@@ -510,8 +510,9 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(tours["NoNote"]["note"], "")
         self.assertTrue(all("note" in tour for tour in tours.values()))
 
-    def test_new_current_download_saves_note_in_tour_info_and_catalog(self):
-        tour_name = "Current_Note"
+    def test_new_current_download_preserves_display_name_and_saves_note(self):
+        tour_name = "Bhanga_Bazar_to_Bari"
+        place_name = "Bhanga Bazar to Bari"
         tour_path = os.path.join(self.dir, tour_name)
 
         def finish_download(status, cancel, name, path, panos, **kwargs):
@@ -541,14 +542,19 @@ class EndpointTests(unittest.TestCase):
                 "",
                 (23.1, 90.2),
                 (23.2, 90.3),
-                "new route note"
+                "new route note",
+                place_name=place_name
             )
 
         with open(os.path.join(tour_path, "tour_info.json"), encoding="utf-8") as file:
-            self.assertEqual(json.load(file)["note"], "new route note")
+            info = json.load(file)
+        self.assertEqual(info["place_name"], place_name)
+        self.assertEqual(info["note"], "new route note")
         catalog, status = cc.load_catalog(self.dir)
         self.assertEqual(status, "ok")
-        self.assertEqual(cc.find_entry(catalog, tour_name)["note"], "new route note")
+        catalog_entry = cc.find_entry(catalog, tour_name)
+        self.assertEqual(catalog_entry["place_name"], place_name)
+        self.assertEqual(catalog_entry["note"], "new route note")
 
     def test_sync_listing_dirty_offloaded_restore_and_note_preservation(self):
         add_disk_tour(
@@ -925,6 +931,70 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(after["backup_note"], "keep me")
         self.assertEqual(after["first_cataloged_at"], first_cataloged)
 
+    def test_rename_historical_tour_synchronizes_folder_sidecar_and_catalog(self):
+        old_name = "Old_Route__2022"
+        new_name = "Bhanga_Bazar_to_Bari__2022"
+        old_path = add_disk_tour(
+            self.dir, old_name,
+            info={"capture_year": 2022, "place_name": "Old Route"}
+        )
+        self.assertTrue(server.catalog_refresh(old_name))
+        data_path = os.path.join(old_path, "tour_data.json")
+        with open(data_path, "rb") as file:
+            original_data = file.read()
+
+        renamed = self.request(
+            "/api/rename",
+            {"old_name": old_name, "new_name": "Bhanga Bazar to Bari — 2022"}
+        )
+
+        self.assertEqual(renamed.response, ({"ok": True}, 200))
+        new_path = os.path.join(self.dir, new_name)
+        self.assertTrue(os.path.isdir(new_path))
+        self.assertFalse(os.path.exists(old_path))
+        with open(os.path.join(new_path, "tour_info.json"), encoding="utf-8") as file:
+            self.assertEqual(json.load(file)["place_name"], "Bhanga Bazar to Bari")
+        with open(os.path.join(new_path, "tour_data.json"), "rb") as file:
+            self.assertEqual(file.read(), original_data)
+        catalog, status = cc.load_catalog(self.dir)
+        self.assertEqual(status, "ok")
+        self.assertIsNone(cc.find_entry(catalog, old_name))
+        self.assertEqual(
+            cc.find_entry(catalog, new_name)["place_name"], "Bhanga Bazar to Bari"
+        )
+
+    def test_rename_current_tour_synchronizes_folder_sidecar_and_catalog(self):
+        old_name = "Old_Current"
+        new_name = "Bhanga_Bazar_to_Bari"
+        old_path = add_disk_tour(
+            self.dir, old_name,
+            info={"capture_year": None, "place_name": "Old Current"}
+        )
+        self.assertTrue(server.catalog_refresh(old_name))
+        data_path = os.path.join(old_path, "tour_data.json")
+        with open(data_path, "rb") as file:
+            original_data = file.read()
+
+        renamed = self.request(
+            "/api/rename",
+            {"old_name": old_name, "new_name": "Bhanga Bazar to Bari"}
+        )
+
+        self.assertEqual(renamed.response, ({"ok": True}, 200))
+        new_path = os.path.join(self.dir, new_name)
+        self.assertTrue(os.path.isdir(new_path))
+        self.assertFalse(os.path.exists(old_path))
+        with open(os.path.join(new_path, "tour_info.json"), encoding="utf-8") as file:
+            self.assertEqual(json.load(file)["place_name"], "Bhanga Bazar to Bari")
+        with open(os.path.join(new_path, "tour_data.json"), "rb") as file:
+            self.assertEqual(file.read(), original_data)
+        catalog, status = cc.load_catalog(self.dir)
+        self.assertEqual(status, "ok")
+        self.assertIsNone(cc.find_entry(catalog, old_name))
+        self.assertEqual(
+            cc.find_entry(catalog, new_name)["place_name"], "Bhanga Bazar to Bari"
+        )
+
     def test_trim_and_extend_refresh_image_count_and_size(self):
         first_entry = {
             "id": "p1",
@@ -991,7 +1061,7 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(current["image_count"], 2)
         self.assertEqual(current["size_bytes"], server.tour_folder_size_bytes(tour))
 
-    def test_catalog_refresh_failure_does_not_fail_rename(self):
+    def test_catalog_save_failure_rolls_back_rename(self):
         tour = add_disk_tour(self.dir, "ReadOnlyCatalog")
         with patch.object(server.jobs, "job_status", server.jobs.idle_status()), \
                 patch.object(cc, "save_catalog", side_effect=OSError("read-only")):
@@ -999,9 +1069,9 @@ class EndpointTests(unittest.TestCase):
                 "/api/rename",
                 {"old_name": "ReadOnlyCatalog", "new_name": "Renamed"}
             )
-        self.assertEqual(response.response, ({"ok": True}, 200))
-        self.assertFalse(os.path.exists(tour))
-        self.assertTrue(os.path.isdir(os.path.join(self.dir, "Renamed")))
+        self.assertEqual(response.response[1], 500)
+        self.assertTrue(os.path.isdir(tour))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "Renamed")))
 
     def test_typed_removal_uses_safe_endpoints(self):
         with open(

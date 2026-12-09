@@ -268,11 +268,13 @@ def remove_entry(catalog, key):
     return True
 
 
-def rename_entry(catalog, old_key, new_key):
+def rename_entry(catalog, old_key, new_key, place_name=None):
     entry = find_entry(catalog, old_key)
     if entry is None or (find_entry(catalog, new_key) not in (None, entry)):
         return False
     entry["key"] = new_key
+    if isinstance(place_name, str) and place_name.strip():
+        entry["place_name"] = place_name.strip()
     return True
 
 
